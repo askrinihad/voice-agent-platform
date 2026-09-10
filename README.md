@@ -1,38 +1,88 @@
-# Secure Voice Agent Platform — build log
+# Secure Voice Agent Platform
 
-## Step 1: core agent loop (done)
+An agentic assistant built for a patient pre/post-procedure use case: answers
+prep-instruction questions grounded in real source documents, checks and
+books appointment slots, and enforces a strict safety boundary against
+giving medical advice. Built on a domain-config architecture so the same
+agent framework can be reconfigured for other domains without touching
+the core logic.
 
-What exists right now:
-- `app/agent/state.py` — the shared state (conversation history) passed between graph nodes
-- `app/agent/tools.py` — one stub tool, `search_knowledge_base`
-- `app/agent/llm.py` — a **fake** decision-maker (keyword rules, no API key needed) standing in for a real LLM
-- `app/agent/graph.py` — the actual LangGraph wiring: nodes + conditional edges
-- `app/main.py` — CLI to run it and watch the control flow
+## What it does
 
-### Run it
+- Answers questions about procedure prep (fasting rules, what to bring,
+  recovery timelines) using retrieval-augmented generation over real,
+  cited medical sources (MedlinePlus, Stanford Health Care, ASA)
+- Searches the web for anything outside its knowledge base
+- Checks appointment availability and books slots — a real multi-step
+  tool-calling workflow, not a single Q&A turn
+- Refuses to give medical advice or interpret symptoms, by design —
+  enforced via a system-level safety boundary, not a prompt suggestion
+- Runs on either the Anthropic API or a fully local model (Ollama), switchable
+  with one environment variable
+
+## Architecture
+
+- **Agent orchestration**: LangGraph, with a looping tool-call graph
+  (`agent → tools → agent → ...`) and a safety cap against runaway loops
+- **RAG**: Qdrant (hybrid dense retrieval), sentence-aware chunking,
+  `sentence-transformers` embeddings
+- **LLM**: Anthropic Claude (primary) or a local model via Ollama's
+  OpenAI-compatible API (`LLM_PROVIDER=local`)
+- **Scheduling**: mock calendar backend standing in for a real EHR/booking
+  system integration
+- **Domain config**: all domain-specific behavior (knowledge base, tool
+  set, safety rules, model choice) lives in one config file
+  (`app/agent/domains.py`), decoupled from the framework code
+
+Full design notes in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+
+## Setup
+
 ```bash
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
+
+cp .env.example .env   # add your ANTHROPIC_API_KEY
+```
+
+Start Qdrant (dedicated instance for this project):
+
+```bash
+docker run -d --name qdrant-voice-agent -p 6433:6333 -p 6434:6334 \
+  -v $(pwd)/qdrant_storage:/qdrant/storage qdrant/qdrant
+```
+
+Fetch and index the knowledge base:
+
+```bash
+python -m app.rag.fetch_sources
+python -m app.rag.clean_fetched
+python -m app.rag.index
+```
+
+## Running
+
+```bash
 python -m app.main
 ```
-Type something with "search" or "find" in it → watch it take the
-`agent -> tools -> summarize -> end` path. Type anything else → watch it
-take the `agent -> end` path directly.
 
-### Why build it this way
-The whole point of Step 1 is to separate two concerns that are usually
-tangled together when people first build agents:
-1. **The control flow** (when do we call a tool? what happens to the result?)
-2. **The intelligence** (which tool is actually right for this query?)
+To run on a local model instead of the Anthropic API:
 
-`llm.py` is deliberately dumb right now so you can watch (1) work correctly
-in isolation, with zero API cost and zero non-determinism. Step 2 replaces
-`llm.py`'s internals with a real model call — nothing else in the graph
-needs to change, because the interface (`decide(state) -> Message`) stays
-the same. That's the value of isolating it like this.
+```bash
+ollama pull qwen2.5:7b
+LLM_PROVIDER=local python -m app.main
+```
 
-## Next: Step 2 — wire in a real LLM
-We'll replace the keyword rules in `llm.py` with an actual call to an LLM
-(your choice: Anthropic/OpenAI API, or a locally-served model via vLLM,
-matching what you're already doing in your LLM Gateway project) using real
-tool-calling / structured output, so the model itself decides when to use
-the knowledge base tool instead of us faking it with `if "search" in text`.
+## Testing
+
+```bash
+python -m tests.test_parse_response
+```
+
+## Disclaimer
+
+The medical prep content indexed here is illustrative test data — original,
+paraphrased summaries and cited real sources used to exercise the RAG
+system, not verified medical guidance. Not for real clinical use without a
+licensed, provider-verified content source.
