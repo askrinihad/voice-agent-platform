@@ -1,0 +1,14 @@
+.env
+venv/
+__pycache__/
+*.pyc
+
+# Qdrant's actual database files -- regenerable via `python -m app.rag.index`,
+# binary data that doesn't belong in git.
+qdrant_storage/
+
+# Real fetched source content (Step 3) -- copyrighted third-party text,
+# not ours to redistribute publicly. The fetch script + source URLs
+# stay in the repo; the actual fetched .md files stay local-only.
+data/medical_prep_docs/*.md
+!data/medical_prep_docs/README.md

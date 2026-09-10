@@ -1,0 +1,20 @@
+# --- Step 1: core agent loop only ---
+# We add RAG, security, voice, and observability deps in later steps.
+# Pinning loose major versions on purpose — you'll want the latest patch releases.
+
+langgraph>=0.2,<0.3
+langchain-core>=0.3,<0.4
+python-dotenv>=1.0,<2.0
+
+# Pick ONE of these depending on which LLM you want to call.
+# Anthropic is what we're using in Step 2 — uncommented now that it's actually needed.
+anthropic>=0.34
+openai>=1.40
+
+# Step 3: real RAG (Qdrant + local embeddings)
+qdrant-client>=1.9
+sentence-transformers>=3.0
+
+# Step 3: fetching real source documents
+requests>=2.31
+beautifulsoup4>=4.12
