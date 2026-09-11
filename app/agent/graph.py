@@ -40,6 +40,7 @@ from app.security.pre_check import pre_check
 from app.security.post_check import post_check
 from app.safety.crisis_check import crisis_check, CRISIS_RESPONSE_MESSAGE
 from app.agent.domains import get_domain_config
+from app.observability import metrics
 
 MAX_TOOL_CALLS_PER_TURN = 5  # safety cap against infinite loops
 
@@ -51,6 +52,8 @@ def crisis_check_node(state: AgentState) -> dict:
     """
     last_user_message = state["messages"][-1]["content"]
     result = crisis_check(last_user_message)
+    if result["flagged"]:
+        metrics.crisis_check_flags.inc()
     return {"crisis_check_result": result}
 
 
@@ -78,6 +81,8 @@ def security_pre_check_node(state: AgentState) -> dict:
     """
     last_user_message = state["messages"][-1]["content"]
     result = pre_check(last_user_message)
+    if result["flagged"]:
+        metrics.pre_check_flags.labels(layer=result["layer"]).inc()
     return {"pre_check_result": result}
 
 
@@ -116,7 +121,12 @@ def tools_node(state: AgentState) -> dict:
     tool_call = last_message["tool_call"]
 
     tool_fn = TOOL_REGISTRY[tool_call["tool_name"]]
+    metrics.tool_calls.labels(tool_name=tool_call["tool_name"]).inc()
     result = tool_fn(**tool_call["tool_input"], domain=state["domain"])
+
+    if tool_call["tool_name"] == "book_appointment":
+        outcome = "success" if "success" in result.lower() else "slot_unavailable"
+        metrics.booking_outcomes.labels(outcome=outcome).inc()
 
     tool_message = {
         "role": "tool",
@@ -160,6 +170,9 @@ def security_post_check_node(state: AgentState) -> dict:
     last_message = state["messages"][-1]
     domain_config = get_domain_config(state["domain"])
     result = post_check(last_message["content"], domain_config["output_check_rules"])
+    if result["flagged"]:
+        attempt_label = "retry" if state["post_check_retry_count"] >= 1 else "first"
+        metrics.post_check_flags.labels(attempt=attempt_label).inc()
     return {"post_check_result": result}
 
 

@@ -11,6 +11,7 @@ domains.py right now, it's auto-selected either way -- no prompt.
 import os
 from app.agent.graph import build_graph
 from app.agent.domains import DOMAINS
+from app.observability.metrics import start_metrics_server, agent_turn_duration
 from dotenv import load_dotenv
 
 
@@ -40,6 +41,7 @@ def choose_domain() -> str:
 
 def main():
     load_dotenv()  # reads .env in the current directory, sets it as if you'd exported it
+    start_metrics_server()  # exposes /metrics for your existing Prometheus to scrape
     agent = build_graph()
 
     domain = choose_domain()
@@ -63,12 +65,13 @@ def main():
         # "domain" rides along in state so every node can access it.
         # tool_call_count resets to 0 each turn -- it's a per-turn safety
         # cap (see graph.py), not a whole-conversation counter.
-        result = agent.invoke({
-            "messages": conversation_messages,
-            "domain": domain,
-            "tool_call_count": 0,
-            "post_check_retry_count": 0,
-        })
+        with agent_turn_duration.time():  # records how long this whole turn took, for Grafana
+            result = agent.invoke({
+                "messages": conversation_messages,
+                "domain": domain,
+                "tool_call_count": 0,
+                "post_check_retry_count": 0,
+            })
 
         # Carry the FULL updated history (including tool calls/results
         # from this turn) forward into the next loop iteration.
