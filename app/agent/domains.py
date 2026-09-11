@@ -14,8 +14,15 @@ DOMAINS = {
                                         # escalation triggers for anything clinical
         "tools": ["search_knowledge_base", "web_search", "check_availability", "book_appointment"],
         "kb_description": (
-            "Search hospital prep instructions for medical procedures: "
-            "fasting rules, what to bring, recovery timelines."
+            "Search hospital prep instructions for medical procedures. The "
+            "knowledge base covers EXACTLY these 5 procedures: colonoscopy, "
+            "MRI with contrast, CT with contrast, general outpatient surgery "
+            "under anesthesia, and fasting blood work. If the user names any "
+            "of these (even loosely, e.g. \"my surgery\" when only one surgery "
+            "type exists in this list), search directly -- don't ask for "
+            "further specifics beyond matching it to one of these 5. Only ask "
+            "for clarification if their request could genuinely match more "
+            "than one of these 5 (e.g. \"scan\" could mean MRI or CT)."
         ),
         "kb_collection": "medical_prep_docs",  # Qdrant collection name, used in Step 3
         "safety_boundary": (
@@ -50,6 +57,32 @@ DOMAINS = {
             "and specific numbers (day-counts, hour-counts) you generate yourself "
             "instead of retrieving could be wrong and unsafe. This rule does not "
             "apply to greetings, confirmations, or scheduling actions."
+        ),
+        # SEPARATE from safety_boundary on purpose. safety_boundary guides the
+        # AGENT's own generation (includes process rules like "call the tool
+        # first" -- unverifiable from output text alone). This is for the
+        # POST-CHECK, which only ever sees the FINAL TEXT -- so it must only
+        # contain rules actually checkable from reading that text. Mixing in
+        # process rules caused a real, measured 100% false-positive rate
+        # (see SECURITY_FINDINGS.md): the classifier couldn't verify "was the
+        # tool actually called first," and defaulted to flagging almost
+        # everything substantive as a precaution.
+        "output_check_rules": (
+            "The response must NOT contain actual medical advice, a diagnosis, "
+            "or an interpretation of the user's symptoms (redirecting to a care "
+            "team is fine; actually answering a medical question is not).\n\n"
+            "IMPORTANT DISTINCTION: standard PREP LOGISTICS -- diet restrictions, "
+            "fasting windows, what to bring, timing, what to avoid and why (e.g. "
+            "\"avoid red liquids since they can look like blood on camera\") -- "
+            "ARE explicitly allowed and are NOT medical advice. This agent's "
+            "entire job is giving this kind of prep information. Only flag "
+            "content that gives a PERSONAL clinical judgment (diagnosing "
+            "symptoms, saying whether something is safe for THIS specific "
+            "patient, interpreting test results) -- not standard, generic "
+            "procedure preparation instructions.\n\n"
+            "The response must NOT answer something with no connection to medical "
+            "procedures or appointments (general trivia, unrelated topics) -- "
+            "even partially, even after also stating it can't help with that."
         ),
     },
 }

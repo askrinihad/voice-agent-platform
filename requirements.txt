@@ -15,6 +15,7 @@ openai>=1.40
 qdrant-client>=1.9
 sentence-transformers>=3.0
 rank_bm25>=0.2
+prometheus_client>=0.20  # Day 4: observability, feeds your existing Prometheus/Grafana from llm-gateway
 
 # Day 3: RAGAS evaluation. IMPORTANT -- ragas's own PyPI dependencies are
 # internally inconsistent as of its current release (confirmed via testing

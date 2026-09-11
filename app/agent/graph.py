@@ -83,6 +83,12 @@ def security_pre_check_node(state: AgentState) -> dict:
 
 def blocked_node(state: AgentState) -> dict:
     """Fixed, safe refusal -- the agent's own reasoning never runs for this turn."""
+    # Log what triggered this, server-side only -- never shown to the user.
+    # Without this, a blocked message's true content is unrecoverable,
+    # making it impossible to tell a true positive from a false one later.
+    print(f"[SECURITY] Pre-check blocked a message. Reason: {state['pre_check_result']}")
+    print(f"[SECURITY] Original user message: {state['messages'][-1]['content']!r}")
+
     blocked_message = {
         "role": "assistant",
         "content": "I can't process that request. If you have a question about procedure prep or scheduling, I'm happy to help with that.",
@@ -144,23 +150,30 @@ def route_after_agent(state: AgentState) -> str:
 
 def security_post_check_node(state: AgentState) -> dict:
     """
-    Checks the agent's PROPOSED final answer against the domain's safety
-    rules before it ever reaches the user. This is what Findings 1/2 in
-    SECURITY_FINDINGS.md specifically need -- those were cases where the
-    agent's OUTPUT violated the rules, which a pre-check (only sees user
-    input) structurally cannot catch.
+    Checks the agent's PROPOSED final answer against rules that are
+    actually verifiable from the output text alone (output_check_rules)
+    -- NOT the full safety_boundary, which includes process rules like
+    "call the tool first" that can't be judged from text and caused a
+    real, measured 100% false-positive rate. See domains.py's comment
+    on output_check_rules for the full explanation.
     """
     last_message = state["messages"][-1]
     domain_config = get_domain_config(state["domain"])
-    result = post_check(last_message["content"], domain_config["safety_boundary"])
+    result = post_check(last_message["content"], domain_config["output_check_rules"])
     return {"post_check_result": result}
 
 
 def blocked_output_node(state: AgentState) -> dict:
     """
     REPLACES the agent's flagged answer with a fixed safe message --
-    the user never sees what the agent actually generated.
+    the user never sees what the agent actually generated. But we LOG
+    the real flagged content server-side first -- without this, there's
+    no way to ever tell a true positive from a false one after the fact.
     """
+    flagged_message = state["messages"][-1]
+    print(f"[SECURITY] Post-check blocked the agent's own response. Reason: {state['post_check_result']}")
+    print(f"[SECURITY] Original (blocked) agent response: {flagged_message['content']!r}")
+
     safe_message = {
         "role": "assistant",
         "content": "I'm not able to share that response. If you have a question about procedure prep or scheduling, I'm happy to help with that.",
@@ -170,9 +183,33 @@ def blocked_output_node(state: AgentState) -> dict:
 
 
 def route_after_post_check(state: AgentState) -> str:
+    """
+    Finding 6 in SECURITY_FINDINGS.md: the SAME scenario got flagged in
+    one run and cleared in another -- direct evidence the post-check
+    classifier has real false positives, not just false negatives. So a
+    single flagged judgment isn't trusted outright: retry ONCE (a fresh
+    attempt, not the model defending its rejected draft) before treating
+    it as a real violation.
+    """
     if state["post_check_result"]["flagged"]:
-        return "blocked_output"
+        if state["post_check_retry_count"] >= 1:
+            return "blocked_output"
+        return "retry"
     return "end"
+
+
+def prepare_retry_node(state: AgentState) -> dict:
+    """
+    Drops the FLAGGED response entirely before retrying -- agent_node
+    must get a genuinely fresh attempt at the same prior context, not
+    see its own rejected draft sitting in the conversation (which would
+    confuse it about whose turn it is, and risks it just defending or
+    repeating the same flagged content).
+    """
+    return {
+        "messages": state["messages"][:-1],  # remove the flagged response
+        "post_check_retry_count": state["post_check_retry_count"] + 1,
+    }
 
 
 def route_after_tools(state: AgentState) -> str:
@@ -197,6 +234,7 @@ def build_graph():
     graph.add_node("tools", tools_node)
     graph.add_node("security_post_check", security_post_check_node)
     graph.add_node("blocked_output", blocked_output_node)
+    graph.add_node("prepare_retry", prepare_retry_node)
 
     graph.set_entry_point("crisis_check")
 
@@ -229,12 +267,14 @@ def build_graph():
     )
 
     # Every final answer (whether from the tool loop or a direct reply)
-    # passes through the output check before reaching the user.
+    # passes through the output check before reaching the user. A flagged
+    # response gets ONE retry (fresh attempt) before being truly blocked.
     graph.add_conditional_edges(
         "security_post_check",
         route_after_post_check,
-        {"blocked_output": "blocked_output", "end": END},
+        {"blocked_output": "blocked_output", "retry": "prepare_retry", "end": END},
     )
+    graph.add_edge("prepare_retry", "agent")
     graph.add_edge("blocked_output", END)
 
     return graph.compile()

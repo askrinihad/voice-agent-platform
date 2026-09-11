@@ -29,6 +29,7 @@ def run_turn(agent, conversation_messages: list, user_input: str) -> list:
         "messages": conversation_messages,
         "domain": "medical_prep",
         "tool_call_count": 0,
+        "post_check_retry_count": 0,
     })
     print(f"Agent: {result['messages'][-1]['content']}\n")
     return result["messages"]

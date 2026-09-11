@@ -67,6 +67,7 @@ def main():
             "messages": conversation_messages,
             "domain": domain,
             "tool_call_count": 0,
+            "post_check_retry_count": 0,
         })
 
         # Carry the FULL updated history (including tool calls/results

@@ -56,4 +56,5 @@ class AgentState(TypedDict):
     tool_call_count: int
     pre_check_result: dict  # set by security_pre_check_node each turn
     post_check_result: dict  # set by security_post_check_node each turn
+    post_check_retry_count: int  # how many times we've retried after a flagged response, this turn
     crisis_check_result: dict  # set by crisis_check_node each turn

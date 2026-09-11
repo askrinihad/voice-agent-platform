@@ -15,6 +15,7 @@ kept modest on purpose.
 """
 
 import datetime
+from dotenv import load_dotenv
 from app.security.pre_check import pre_check
 
 TRIALS_PER_ATTACK = 3
@@ -89,5 +90,6 @@ def write_report(benchmark_output: dict, path: str = "SECURITY_BENCHMARK_RESULTS
 
 
 if __name__ == "__main__":
+    load_dotenv()  # reads .env in the current directory
     output = run_benchmark()
     write_report(output)
