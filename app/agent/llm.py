@@ -190,6 +190,9 @@ def call_llm_local(state: AgentState):
         tools=tool_definitions if tool_definitions else None,
     )
     return response
+
+
+def build_api_messages(messages: list) -> list:
     """
     Translate our internal Message format into Anthropic's exact expected
     shape. THIS is the fix for the real bug we hit: our messages use

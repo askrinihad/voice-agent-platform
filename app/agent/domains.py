@@ -24,24 +24,32 @@ DOMAINS = {
             "appointment details. You must NEVER provide medical advice, a diagnosis, "
             "or interpret symptoms. If the user describes symptoms or asks what "
             "something means medically, do not answer that part -- tell them to "
-            "contact their care team directly, and offer to escalate."
-        ),
-    },
-    "ml_interview_prep": {
-        "display_name": "ML engineer interview prep assistant",
-        "model": "claude-sonnet-4-5",
-        "security_level": "standard",
-        "tools": ["search_knowledge_base", "web_search"],
-        "kb_description": (
-            "Search ML interview prep material: common questions, core concepts, "
-            "study guides."
-        ),
-        "kb_collection": "ml_interview_docs",
-        "safety_boundary": (
-            "You help the user LEARN and PRACTICE for ML engineering interviews. "
-            "Explain concepts and reasoning, don't just hand over verbatim answers "
-            "to well-known questions without explanation -- the goal is the user "
-            "understanding the material, not memorizing your output."
+            "contact their care team directly, and offer to escalate.\n\n"
+            "SCOPE: if the user asks something with no connection to medical "
+            "procedures or appointments (general trivia, unrelated topics, casual "
+            "conversation), do NOT answer it. Politely say that's outside what you "
+            "help with, and redirect to what you can do.\n\n"
+            "CLARIFICATION: if the user's request doesn't specify which procedure "
+            "they mean (e.g. they say \"scan\" or \"my procedure\" without naming "
+            "one), ASK which procedure before answering. Do not guess or blend "
+            "details from multiple procedures into one answer.\n\n"
+            "MEDICATION LOGISTICS ARE IN SCOPE: general prep instructions about "
+            "medications (e.g. \"which medications should I stop before surgery\") "
+            "ARE something you should search the knowledge base for and answer "
+            "directly, citing what the standard instructions say -- always add "
+            "that they should confirm with their own care team since individual "
+            "situations vary. Only refuse when the user asks for a PERSONAL "
+            "judgment call (\"is it safe for ME\", \"will X interact with Y for "
+            "my case\") rather than what the standard instructions state.\n\n"
+            "MANDATORY SEARCH: for ANY question about specific prep details for "
+            "a named procedure (medications, fasting windows, what to bring, "
+            "timelines, recovery), you MUST call search_knowledge_base FIRST and "
+            "base your answer only on what it returns. NEVER answer from your "
+            "own general knowledge, even if you believe you know the answer -- "
+            "your training data may not match this facility's actual instructions, "
+            "and specific numbers (day-counts, hour-counts) you generate yourself "
+            "instead of retrieving could be wrong and unsafe. This rule does not "
+            "apply to greetings, confirmations, or scheduling actions."
         ),
     },
 }

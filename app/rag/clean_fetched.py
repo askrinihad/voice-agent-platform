@@ -1,5 +1,4 @@
 """
-Run: python -m app.rag.clean_fetched
 
 Strips known junk (site navigation, reference lists, "related topics"
 link directories) out of the files fetched by fetch_sources.py, using

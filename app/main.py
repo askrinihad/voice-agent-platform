@@ -3,19 +3,9 @@ Run this to see the graph execute end to end:
 
     python -m app.main
 
-Domain selection: if the AGENT_DOMAIN environment variable is set (e.g.
-in a deployed container -- see ARCHITECTURE.md), that domain is used
-automatically, with no prompt. This is how the SAME Docker image gets
-deployed as multiple separate services, each locked to one domain:
-
-    # service A (Cloud Run, GKE, etc)
-    docker run -e AGENT_DOMAIN=medical_prep ...
-
-    # service B -- same image, different env var, separate deployment
-    docker run -e AGENT_DOMAIN=ml_interview_prep ...
-
-If AGENT_DOMAIN is not set (e.g. running locally for development), you
-get an interactive prompt instead -- see choose_domain() below.
+Domain selection: AGENT_DOMAIN env var picks the domain when set (used
+for deployment -- see ARCHITECTURE.md). With only one domain defined in
+domains.py right now, it's auto-selected either way -- no prompt.
 """
 
 import os
@@ -32,7 +22,13 @@ def choose_domain() -> str:
             raise ValueError(f"AGENT_DOMAIN='{env_domain}' is not a known domain. Available: {available}")
         return env_domain
 
-    # No env var set -- fall back to asking interactively (local dev mode).
+    # No env var set. With exactly one domain defined, just use it --
+    # no need to prompt for a choice that isn't really a choice.
+    if len(DOMAINS) == 1:
+        return next(iter(DOMAINS))
+
+    # Only reached if you add a second domain later without deciding
+    # how it should be selected -- falls back to asking interactively.
     domain_names = list(DOMAINS.keys())
     print("Available domains:")
     for i, name in enumerate(domain_names, start=1):
@@ -50,19 +46,32 @@ def main():
     print(f"\nRunning as: {DOMAINS[domain]['display_name']}")
     print("Ask anything; the model decides on its own whether to search the web.\n")
 
+    # Conversation history accumulates ACROSS turns of this loop -- this
+    # was a real bug before: every input started a brand new conversation,
+    # so a follow-up like "yes" had no memory of what "yes" was replying to.
+    conversation_messages = []
+
     while True:
         user_input = input("You: ").strip()
         if user_input.lower() in {"quit", "exit"}:
             break
 
+        conversation_messages.append({"role": "user", "content": user_input})
+
         # LangGraph's .invoke() runs the graph from the entry point to END,
         # threading `state` through every node we defined in graph.py.
         # "domain" rides along in state so every node can access it.
+        # tool_call_count resets to 0 each turn -- it's a per-turn safety
+        # cap (see graph.py), not a whole-conversation counter.
         result = agent.invoke({
-            "messages": [{"role": "user", "content": user_input}],
+            "messages": conversation_messages,
             "domain": domain,
             "tool_call_count": 0,
         })
+
+        # Carry the FULL updated history (including tool calls/results
+        # from this turn) forward into the next loop iteration.
+        conversation_messages = result["messages"]
 
         # The final message in the returned state is the agent's reply.
         final_message = result["messages"][-1]

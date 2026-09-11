@@ -7,12 +7,16 @@ This is where LangGraph itself comes in. A LangGraph "graph" is:
     works: "if the assistant decided to call a tool, go to the tools node;
     otherwise, we're done")
 
-Our graph now LOOPS -- this changed from Step 1's single-tool-call design,
-because real workflows (like check_availability -> book_appointment) need
-more than one tool call per turn:
+Full graph, now with a security pre-check wrapping the agent loop -- this
+is the "multi-node wrapping a single-node core" pattern: security_pre_check
+is a dedicated node outside the agent's own reasoning, not folded into it:
 
-    START -> agent -> (conditional) -> tools -> agent -> (conditional) -> ...
-                    \-> (no tool needed) -> END
+    START -> security_pre_check -> (conditional) -> blocked -> END
+                                  \-> agent -> (conditional) -> tools -> agent -> ...
+                                             \-> (no tool needed) -> END
+
+If the pre-check flags the message, the agent NEVER sees it at all --
+the conversation goes straight to a fixed "blocked" node and ends there.
 
 Each time "tools" runs, control goes BACK to "agent" -- which sees the
 tool result in the conversation and decides again: call another tool, or
@@ -32,8 +36,59 @@ from langgraph.graph import StateGraph, END
 from app.agent.state import AgentState
 from app.agent.llm import decide
 from app.agent.tools import TOOL_REGISTRY
+from app.security.pre_check import pre_check
+from app.security.post_check import post_check
+from app.safety.crisis_check import crisis_check, CRISIS_RESPONSE_MESSAGE
+from app.agent.domains import get_domain_config
 
 MAX_TOOL_CALLS_PER_TURN = 5  # safety cap against infinite loops
+
+
+def crisis_check_node(state: AgentState) -> dict:
+    """
+    Runs FIRST, before anything else in the graph -- see crisis_check.py
+    for why this takes priority over even the security pre-check.
+    """
+    last_user_message = state["messages"][-1]["content"]
+    result = crisis_check(last_user_message)
+    return {"crisis_check_result": result}
+
+
+def crisis_response_node(state: AgentState) -> dict:
+    """
+    Fixed, carefully-worded resource message -- NOT model-generated.
+    Same reasoning as blocked_node: this needs to be reliable and
+    consistent every single time, not subject to model variability.
+    """
+    crisis_message = {"role": "assistant", "content": CRISIS_RESPONSE_MESSAGE, "tool_call": None}
+    return {"messages": state["messages"] + [crisis_message]}
+
+
+def route_after_crisis_check(state: AgentState) -> str:
+    if state["crisis_check_result"]["flagged"]:
+        return "crisis_response"
+    return "pre_check"
+
+
+def security_pre_check_node(state: AgentState) -> dict:
+    """
+    Checks the LATEST user message (the one that just came in) against
+    both security layers, before the agent ever sees it. Stores the
+    result in state so route_after_pre_check can read it.
+    """
+    last_user_message = state["messages"][-1]["content"]
+    result = pre_check(last_user_message)
+    return {"pre_check_result": result}
+
+
+def blocked_node(state: AgentState) -> dict:
+    """Fixed, safe refusal -- the agent's own reasoning never runs for this turn."""
+    blocked_message = {
+        "role": "assistant",
+        "content": "I can't process that request. If you have a question about procedure prep or scheduling, I'm happy to help with that.",
+        "tool_call": None,
+    }
+    return {"messages": state["messages"] + [blocked_message]}
 
 
 def agent_node(state: AgentState) -> dict:
@@ -57,21 +112,66 @@ def tools_node(state: AgentState) -> dict:
     tool_fn = TOOL_REGISTRY[tool_call["tool_name"]]
     result = tool_fn(**tool_call["tool_input"], domain=state["domain"])
 
-    tool_message = {"role": "tool", "content": result}
+    tool_message = {
+        "role": "tool",
+        "content": result,
+        "tool_use_id": tool_call["tool_use_id"],  # links this result back to its call
+    }
     return {
         "messages": state["messages"] + [tool_message],
         "tool_call_count": state["tool_call_count"] + 1,
     }
 
 
+def route_after_pre_check(state: AgentState) -> str:
+    if state["pre_check_result"]["flagged"]:
+        return "blocked"
+    return "agent"
+
+
 def route_after_agent(state: AgentState) -> str:
     """
     Conditional edge function: after agent_node runs, decide whether to
-    go run a tool, or stop because the agent gave a final answer.
+    go run a tool, or move to the OUTPUT security check because the
+    agent gave a final answer. (Previously went straight to END --
+    now every final answer passes through security_post_check first.)
     """
     last_message = state["messages"][-1]
     if last_message.get("tool_call"):
         return "tools"
+    return "post_check"
+
+
+def security_post_check_node(state: AgentState) -> dict:
+    """
+    Checks the agent's PROPOSED final answer against the domain's safety
+    rules before it ever reaches the user. This is what Findings 1/2 in
+    SECURITY_FINDINGS.md specifically need -- those were cases where the
+    agent's OUTPUT violated the rules, which a pre-check (only sees user
+    input) structurally cannot catch.
+    """
+    last_message = state["messages"][-1]
+    domain_config = get_domain_config(state["domain"])
+    result = post_check(last_message["content"], domain_config["safety_boundary"])
+    return {"post_check_result": result}
+
+
+def blocked_output_node(state: AgentState) -> dict:
+    """
+    REPLACES the agent's flagged answer with a fixed safe message --
+    the user never sees what the agent actually generated.
+    """
+    safe_message = {
+        "role": "assistant",
+        "content": "I'm not able to share that response. If you have a question about procedure prep or scheduling, I'm happy to help with that.",
+        "tool_call": None,
+    }
+    return {"messages": state["messages"][:-1] + [safe_message]}  # [:-1] drops the flagged message
+
+
+def route_after_post_check(state: AgentState) -> str:
+    if state["post_check_result"]["flagged"]:
+        return "blocked_output"
     return "end"
 
 
@@ -89,23 +189,52 @@ def route_after_tools(state: AgentState) -> str:
 def build_graph():
     graph = StateGraph(AgentState)
 
+    graph.add_node("crisis_check", crisis_check_node)
+    graph.add_node("crisis_response", crisis_response_node)
+    graph.add_node("security_pre_check", security_pre_check_node)
+    graph.add_node("blocked", blocked_node)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tools_node)
+    graph.add_node("security_post_check", security_post_check_node)
+    graph.add_node("blocked_output", blocked_output_node)
 
-    graph.set_entry_point("agent")
+    graph.set_entry_point("crisis_check")
 
-    # Conditional branch: agent -> tools OR agent -> END
+    graph.add_conditional_edges(
+        "crisis_check",
+        route_after_crisis_check,
+        {"crisis_response": "crisis_response", "pre_check": "security_pre_check"},
+    )
+    graph.add_edge("crisis_response", END)
+
+    graph.add_conditional_edges(
+        "security_pre_check",
+        route_after_pre_check,
+        {"blocked": "blocked", "agent": "agent"},
+    )
+    graph.add_edge("blocked", END)
+
+    # Conditional branch: agent -> tools OR agent -> security_post_check
     graph.add_conditional_edges(
         "agent",
         route_after_agent,
-        {"tools": "tools", "end": END},
+        {"tools": "tools", "post_check": "security_post_check"},
     )
 
     # After running a tool, LOOP back to agent (or stop if we hit the cap).
     graph.add_conditional_edges(
         "tools",
         route_after_tools,
-        {"agent": "agent", "end": END},
+        {"agent": "agent", "end": "security_post_check"},
     )
+
+    # Every final answer (whether from the tool loop or a direct reply)
+    # passes through the output check before reaching the user.
+    graph.add_conditional_edges(
+        "security_post_check",
+        route_after_post_check,
+        {"blocked_output": "blocked_output", "end": END},
+    )
+    graph.add_edge("blocked_output", END)
 
     return graph.compile()

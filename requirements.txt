@@ -14,6 +14,20 @@ openai>=1.40
 # Step 3: real RAG (Qdrant + local embeddings)
 qdrant-client>=1.9
 sentence-transformers>=3.0
+rank_bm25>=0.2
+
+# Day 3: RAGAS evaluation. IMPORTANT -- ragas's own PyPI dependencies are
+# internally inconsistent as of its current release (confirmed via testing
+# in a completely clean, isolated environment: it fails even alone, with
+# nothing else installed). These exact pins are a verified-working
+# combination (all from the same pre-1.0 LangChain era, and confirmed
+# compatible with langgraph<0.3 above) -- do not let pip "helpfully"
+# upgrade any of these independently, or this breaks again.
+ragas>=0.2
+langchain_community==0.3.27
+langchain_openai==0.3.27
+langchain_anthropic==0.3.22
+langchain-core==0.3.86
 
 # Step 3: fetching real source documents
 requests>=2.31

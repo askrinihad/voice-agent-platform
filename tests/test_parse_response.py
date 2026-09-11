@@ -40,6 +40,7 @@ def test_tool_call_case():
     print("Tool-call case ->", result)
     assert result["tool_call"]["tool_name"] == "search_knowledge_base"
     assert result["tool_call"]["tool_input"] == {"query": "refund policy"}  # now the WHOLE args dict
+    assert result["tool_call"]["tool_use_id"] == "toolu_01xyz789"  # needed to link the result back later
     assert result["content"] == ""
     print("  PASSED\n")
 

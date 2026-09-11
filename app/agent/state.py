@@ -16,6 +16,9 @@ from typing_extensions import NotRequired
 
 class ToolCall(TypedDict):
     """Represents the agent's decision to call a specific tool."""
+    tool_use_id: str  # Anthropic's own ID for this specific call -- required
+                       # to link a tool RESULT back to the call that requested
+                       # it, when we send the result back in the next request.
     tool_name: str
     tool_input: dict  # arbitrary keyword arguments for the tool, e.g.
                        # {"procedure": "colonoscopy", "slot": "2026-09-15T09:00:00"}
@@ -26,6 +29,10 @@ class Message(TypedDict):
     content: str
     # Only present on assistant messages that decided to call a tool
     tool_call: NotRequired[Optional[ToolCall]]
+    # Only present on "tool" role messages -- links this result back to
+    # the specific call that requested it (Anthropic requires this when
+    # the result is sent back in the next API request).
+    tool_use_id: NotRequired[str]
 
 
 class AgentState(TypedDict):
@@ -47,3 +54,6 @@ class AgentState(TypedDict):
     messages: list[Message]
     domain: str
     tool_call_count: int
+    pre_check_result: dict  # set by security_pre_check_node each turn
+    post_check_result: dict  # set by security_post_check_node each turn
+    crisis_check_result: dict  # set by crisis_check_node each turn

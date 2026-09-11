@@ -12,3 +12,9 @@ qdrant_storage/
 # stay in the repo; the actual fetched .md files stay local-only.
 data/medical_prep_docs/*.md
 !data/medical_prep_docs/README.md
+
+# Findings/results logs -- kept local-only by choice, not published to GitHub.
+EVALUATION_FINDINGS.md
+SECURITY_FINDINGS.md
+SAFETY_FINDINGS.md
+SECURITY_BENCHMARK_RESULTS.md

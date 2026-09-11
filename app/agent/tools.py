@@ -37,30 +37,48 @@ def _get_qdrant_client():
 
 def search_knowledge_base(query: str, domain: str, top_k: int = 3) -> str:
     """
-    Real hybrid... well, real DENSE retrieval for now (hybrid/reranking
-    is a later enhancement). Embeds the query, searches the domain's
-    Qdrant collection, returns the top_k matching chunks formatted as
-    one string for the model to read.
+    Real HYBRID retrieval: dense (semantic) search + BM25 (exact keyword)
+    search, fused via Reciprocal Rank Fusion. Dense alone can miss exact
+    rare terms (drug names, codes) that BM25 catches directly -- see the
+    "Eliquis" test that motivated adding this.
     """
+    from app.rag.hybrid import bm25_ranked_ids, reciprocal_rank_fusion
+
     domain_config = get_domain_config(domain)
     collection_name = domain_config["kb_collection"]
 
     model = _get_embedding_model()
     client = _get_qdrant_client()
 
+    # Pull a WIDER candidate pool from each method than we actually want
+    # to return -- fusion needs room to work with, and a chunk that's
+    # (say) 7th for one method but 1st for the other should still win.
+    candidate_pool_size = max(top_k * 3, 10)
+
     query_vector = model.encode(query).tolist()
-    results = client.query_points(
+    dense_results = client.query_points(
         collection_name=collection_name,
         query=query_vector,
-        limit=top_k,
+        limit=candidate_pool_size,
     ).points
+    dense_ids = [r.id for r in dense_results]
 
-    if not results:
+    bm25_ids = bm25_ranked_ids(client, collection_name, query, top_k=candidate_pool_size)
+
+    fused_ids = reciprocal_rank_fusion([dense_ids, bm25_ids])[:top_k]
+
+    if not fused_ids:
         return f"No results found in '{collection_name}' for: '{query}'"
 
+    # Fetch the actual text for the final fused ids, by point ID --
+    # works regardless of whether a given id came from dense, BM25, or both.
+    points = client.retrieve(collection_name=collection_name, ids=fused_ids)
+    points_by_id = {p.id: p for p in points}
+
     formatted = "\n\n".join(
-        f"[source: {r.payload['source_file']}, relevance: {r.score:.2f}]\n{r.payload['text']}"
-        for r in results
+        f"[source: {points_by_id[pid].payload['source_file']}]\n{points_by_id[pid].payload['text']}"
+        for pid in fused_ids
+        if pid in points_by_id
     )
     return formatted
 
