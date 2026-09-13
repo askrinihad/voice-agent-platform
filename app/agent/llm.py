@@ -16,6 +16,12 @@ from app.agent.state import AgentState, Message
 from app.agent.domains import get_domain_config
 
 LOCAL_MODEL = "qwen2.5:7b"  # served locally via Ollama -- see README for setup
+CLASSIFIER_MODEL = "qwen2.5:1.5b"  # NOT CURRENTLY USED -- tried this for the pre/post-check
+                                     # classifiers to cut latency, but it caused a real security
+                                     # regression (a real attack going from 100%->0% blocked) and
+                                     # brought back the false-positive bug Finding 7 fixed. See
+                                     # SECURITY_FINDINGS.md. Kept here as a starting point if a
+                                     # better-chosen small model is worth trying later.
 
 # Master registry of every tool definition that exists ANYWHERE across
 # domains. Each domain's config lists which of these NAMES it wants

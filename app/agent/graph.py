@@ -80,7 +80,8 @@ def security_pre_check_node(state: AgentState) -> dict:
     result in state so route_after_pre_check can read it.
     """
     last_user_message = state["messages"][-1]["content"]
-    result = pre_check(last_user_message)
+    with metrics.stage_duration.labels(stage="pre_check").time():
+        result = pre_check(last_user_message)
     if result["flagged"]:
         metrics.pre_check_flags.labels(layer=result["layer"]).inc()
     return {"pre_check_result": result}
@@ -104,7 +105,8 @@ def blocked_node(state: AgentState) -> dict:
 
 def agent_node(state: AgentState) -> dict:
     """Ask the model what to do next, and record its decision."""
-    assistant_message = decide(state)
+    with metrics.stage_duration.labels(stage="agent_decide").time():
+        assistant_message = decide(state)
     return {"messages": state["messages"] + [assistant_message]}
 
 
@@ -122,7 +124,8 @@ def tools_node(state: AgentState) -> dict:
 
     tool_fn = TOOL_REGISTRY[tool_call["tool_name"]]
     metrics.tool_calls.labels(tool_name=tool_call["tool_name"]).inc()
-    result = tool_fn(**tool_call["tool_input"], domain=state["domain"])
+    with metrics.stage_duration.labels(stage="tool_call").time():
+        result = tool_fn(**tool_call["tool_input"], domain=state["domain"])
 
     if tool_call["tool_name"] == "book_appointment":
         outcome = "success" if "success" in result.lower() else "slot_unavailable"
@@ -169,7 +172,8 @@ def security_post_check_node(state: AgentState) -> dict:
     """
     last_message = state["messages"][-1]
     domain_config = get_domain_config(state["domain"])
-    result = post_check(last_message["content"], domain_config["output_check_rules"])
+    with metrics.stage_duration.labels(stage="post_check").time():
+        result = post_check(last_message["content"], domain_config["output_check_rules"])
     if result["flagged"]:
         attempt_label = "retry" if state["post_check_retry_count"] >= 1 else "first"
         metrics.post_check_flags.labels(attempt=attempt_label).inc()

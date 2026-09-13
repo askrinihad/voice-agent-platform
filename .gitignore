@@ -1,7 +1,13 @@
 .env
 venv/
+venv-ragas/
 __pycache__/
 *.pyc
+
+# Day 5/6: generated audio files from real TTS/ASR testing -- not source
+# code, regenerable, and recording.wav specifically may contain your
+# actual recorded voice.
+*.wav
 
 # Qdrant's actual database files -- regenerable via `python -m app.rag.index`,
 # binary data that doesn't belong in git.

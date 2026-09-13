@@ -14,6 +14,9 @@ from app.agent.domains import DOMAINS
 from app.observability.metrics import start_metrics_server, agent_turn_duration
 from dotenv import load_dotenv
 
+VOICE_OUTPUT_ENABLED = os.environ.get("VOICE_OUTPUT") == "1"
+VOICE_INPUT_ENABLED = os.environ.get("VOICE_INPUT") == "1"
+
 
 def choose_domain() -> str:
     env_domain = os.environ.get("AGENT_DOMAIN")
@@ -44,6 +47,18 @@ def main():
     start_metrics_server()  # exposes /metrics for your existing Prometheus to scrape
     agent = build_graph()
 
+    if VOICE_OUTPUT_ENABLED:
+        from app.voice.tts import _get_pipeline, speak, play_audio_file
+        print("Loading TTS model (one-time, real cost paid now, not on your first message)...")
+        _get_pipeline()  # pre-load HERE, at startup -- not on the first spoken reply
+        print("TTS ready.\n")
+
+    if VOICE_INPUT_ENABLED:
+        from app.voice.asr import _get_model, record_audio, transcribe
+        print("Loading ASR model (one-time, real cost paid now)...")
+        _get_model()  # pre-load HERE too, same reasoning as TTS above
+        print("ASR ready.\n")
+
     domain = choose_domain()
     print(f"\nRunning as: {DOMAINS[domain]['display_name']}")
     print("Ask anything; the model decides on its own whether to search the web.\n")
@@ -54,9 +69,18 @@ def main():
     conversation_messages = []
 
     while True:
-        user_input = input("You: ").strip()
+        if VOICE_INPUT_ENABLED:
+            input("Press Enter, then speak (pause when done)...")
+            audio_path = record_audio()
+            user_input = transcribe(audio_path).strip()
+            print(f"You said: {user_input}")
+        else:
+            user_input = input("You: ").strip()
+
         if user_input.lower() in {"quit", "exit"}:
             break
+        if not user_input:  # empty input (just pressed Enter, or silence transcribed to nothing)
+            continue        # -- ignore rather than sending a blank message through the pipeline
 
         conversation_messages.append({"role": "user", "content": user_input})
 
@@ -80,6 +104,10 @@ def main():
         # The final message in the returned state is the agent's reply.
         final_message = result["messages"][-1]
         print(f"Agent: {final_message['content']}\n")
+
+        if VOICE_OUTPUT_ENABLED:
+            audio_path = speak(final_message["content"])
+            play_audio_file(audio_path)
 
         # Uncomment to see the full message history LangGraph built up:
         # import json; print(json.dumps(result["messages"], indent=2))

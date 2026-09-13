@@ -1,0 +1,38 @@
+# RAGAS evaluation -- SEPARATE virtual environment from the main app.
+#
+# Why: ragas/langchain_openai need openai<2. Day 6 added livekit-agents,
+# which genuinely requires openai>=2,<3 (confirmed via pip's real
+# dependency resolver). These ranges don't overlap -- no single openai
+# version satisfies both, so they cannot share one environment.
+#
+# This only affects RAGAS evaluation specifically, since it's the one
+# piece using the old langchain_openai/langchain_anthropic stack. It's
+# an on-demand evaluation tool (see app/evaluation/ragas_eval.py), not
+# part of the live running agent, so it doesn't need to share an
+# environment with everything else.
+#
+# Setup (run once):
+#   python3 -m venv venv-ragas
+#   venv-ragas/bin/pip install -r requirements-ragas.txt
+#
+# Running the eval (each time):
+#   venv-ragas/bin/python -m app.evaluation.ragas_eval
+
+python-dotenv>=1.0,<2.0
+langgraph>=0.2,<0.3
+
+# The exact verified-working pre-1.0 LangChain era combination (see
+# EVALUATION_FINDINGS.md for how these specific versions were found).
+ragas>=0.2
+langchain_community==0.3.27
+langchain_openai==0.3.27
+langchain_anthropic==0.3.22
+langchain-core==0.3.86
+
+anthropic>=0.34
+
+# ragas_eval.py calls search_knowledge_base() from the main app's
+# tools.py, which needs these to actually run a real retrieval:
+qdrant-client>=1.9
+sentence-transformers>=3.0
+rank_bm25>=0.2

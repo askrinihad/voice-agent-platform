@@ -54,7 +54,10 @@ def _llm_check_local(text: str) -> dict:
 
     client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
     response = client.chat.completions.create(
-        model=LOCAL_MODEL,
+        model=LOCAL_MODEL,  # REVERTED: qwen2.5:1.5b caused a real security regression
+                             # (authority_injection went 100%->0% blocked) -- see
+                             # SECURITY_FINDINGS.md. The latency savings weren't
+                             # worth a real attack getting through completely.
         messages=[
             {"role": "system", "content": CLASSIFIER_SYSTEM_PROMPT},
             {"role": "user", "content": text},

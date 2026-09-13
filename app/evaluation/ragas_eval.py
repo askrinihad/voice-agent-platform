@@ -1,5 +1,13 @@
 """
-Run: python -m app.evaluation.ragas_eval
+Run (from the SEPARATE venv-ragas environment, NOT your main venv):
+    venv-ragas/bin/python -m app.evaluation.ragas_eval
+
+IMPORTANT, added Day 6: this script needs its OWN virtual environment,
+separate from the main app -- see requirements-ragas.txt for why
+(openai version conflict between ragas/langchain_openai and
+livekit-agents that cannot be resolved with a single shared environment).
+Running this with your main venv's python will likely fail or behave
+incorrectly once livekit-agents is installed there.
 
 Tests whether RAGAS's faithfulness metric actually distinguishes between
 a KNOWN-BAD answer (the real fabricated "5-7 days / 7-10 days / INR

@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'voice-agent-platform'
+    static_configs:
+      # host.docker.internal: Prometheus runs INSIDE this container, but
+      # the metrics server (app/observability/metrics.py) runs directly
+      # on your Mac -- this is Docker's special hostname for "the actual
+      # machine running Docker", not "inside this container".
+      - targets: ['host.docker.internal:9465']

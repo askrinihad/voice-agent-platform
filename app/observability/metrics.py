@@ -48,6 +48,14 @@ agent_turn_duration = Histogram(
     "Time taken for one full agent.invoke() call, start to finish",
 )
 
+# Per-stage breakdown, added to actually see WHERE turn latency goes,
+# instead of only knowing the total.
+stage_duration = Histogram(
+    "voice_agent_stage_duration_seconds",
+    "Time taken by each individual pipeline stage",
+    ["stage"],  # "pre_check", "agent_decide", "post_check", "tool_call"
+)
+
 
 def start_metrics_server():
     start_http_server(METRICS_PORT)

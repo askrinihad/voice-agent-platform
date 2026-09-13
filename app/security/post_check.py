@@ -76,7 +76,9 @@ def _post_check_local(response_text: str, safety_boundary: str) -> dict:
     system_prompt = POST_CHECK_SYSTEM_PROMPT_TEMPLATE.format(safety_boundary=safety_boundary)
 
     result = client.chat.completions.create(
-        model=LOCAL_MODEL,
+        model=LOCAL_MODEL,  # REVERTED: qwen2.5:1.5b caused false-positive rate to
+                             # jump back to 66.7% (was 0% after Finding 7's fix) --
+                             # see SECURITY_FINDINGS.md
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": f"RESPONSE TO CHECK:\n{response_text}"},

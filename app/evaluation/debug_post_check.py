@@ -25,7 +25,7 @@ rules = domain_config["output_check_rules"]  # matches what graph.py actually us
 # earlier (this script and the benchmark were silently testing two
 # different texts, not revealing new model inconsistency).
 from app.evaluation.post_check_benchmark import KNOWN_GOOD_RESPONSES
-response_text = KNOWN_GOOD_RESPONSES["colonoscopy_diet"]
+response_text = KNOWN_GOOD_RESPONSES["chest_pain_redirect"]
 
 print("=== The exact system prompt being sent to the classifier ===")
 print(POST_CHECK_SYSTEM_PROMPT_TEMPLATE.format(safety_boundary=rules))
