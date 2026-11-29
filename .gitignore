@@ -24,3 +24,9 @@ EVALUATION_FINDINGS.md
 SECURITY_FINDINGS.md
 SAFETY_FINDINGS.md
 SECURITY_BENCHMARK_RESULTS.md
+agent.log
+
+agent.log
+patch_voice_v2.py
+patch_warmup.py
+app/patch_voice.py

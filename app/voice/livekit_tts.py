@@ -11,6 +11,8 @@ UNVERIFIED beyond structural correctness and the PCM math tested below
 actually works correctly.
 """
 
+import asyncio
+import time
 import numpy as np
 from livekit.agents import tts
 from livekit.agents.types import APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS
@@ -34,6 +36,21 @@ def audio_to_pcm_bytes(audio) -> bytes:
     return (clipped * 32767).astype(np.int16).tobytes()
 
 
+def _synthesize_blocking(text: str) -> list:
+    """
+    The actual blocking work -- calling Kokoro's real, synchronous
+    generator and collecting every chunk -- isolated into its own plain
+    function so it can run via asyncio.to_thread, off the main event
+    loop. Returns a list of already-converted PCM byte chunks.
+    """
+    started = time.perf_counter()
+    pipeline = _get_pipeline()
+    generator = pipeline(text, voice="af_heart")
+    chunks = [audio_to_pcm_bytes(audio) for _, _, audio in generator]
+    print(f"[TIMING] TTS: {len(text)} chars synthesized in {time.perf_counter() - started:.1f}s", flush=True)
+    return chunks
+
+
 class KokoroTTS(tts.TTS):
     def __init__(self):
         super().__init__(
@@ -48,8 +65,11 @@ class KokoroTTS(tts.TTS):
 
 class KokoroChunkedStream(tts.ChunkedStream):
     async def _run(self, output_emitter: tts.AudioEmitter) -> None:
-        pipeline = _get_pipeline()
-        generator = pipeline(self.input_text, voice="af_heart")
+        # Real testing showed LiveKit warning "event loop blocked" --
+        # Kokoro's generation is real, synchronous, CPU-bound work;
+        # running it directly here would freeze ALL audio handling for
+        # its whole duration. asyncio.to_thread runs it in the background.
+        pcm_chunks = await asyncio.to_thread(_synthesize_blocking, self.input_text)
 
         output_emitter.initialize(
             request_id=str(id(self)),
@@ -58,7 +78,7 @@ class KokoroChunkedStream(tts.ChunkedStream):
             mime_type="audio/pcm",
         )
 
-        for _, _, audio in generator:
-            output_emitter.push(audio_to_pcm_bytes(audio))
+        for pcm_bytes in pcm_chunks:
+            output_emitter.push(pcm_bytes)
 
         output_emitter.flush()

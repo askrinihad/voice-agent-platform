@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Local LiveKit Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+  <style>
+    body { font-family: sans-serif; max-width: 680px; margin: 2em auto; }
+    .meter { font-family: monospace; margin: 0.2em 0; }
+    #chat { border: 1px solid #ccc; border-radius: 8px; padding: 0.6em; height: 320px; overflow-y: auto; background: #fafafa; }
+    .msg { margin: 0.5em 0; padding: 0.5em 0.8em; border-radius: 10px; max-width: 85%; }
+    .msg .who { font-size: 11px; font-weight: bold; text-transform: uppercase; color: #666; margin-bottom: 2px; }
+    .msg .body { white-space: pre-wrap; line-height: 1.4; }
+    .msg.you { background: #dcecff; margin-left: auto; }
+    .msg.agent { background: #ececec; margin-right: auto; }
+    .msg.interim { opacity: 0.6; font-style: italic; }
+    #log { background: #111; color: #0f0; padding: 0.8em; height: 130px; overflow-y: auto; margin-top: 1em;
+           font-family: monospace; font-size: 12px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>Local LiveKit Test (served from localhost)</h2>
+  <button id="connectBtn">Connect + Start Mic</button>
+  <p id="status">Not connected</p>
+  <p id="mic" class="meter">Mic device: (not started)</p>
+  <p id="level" class="meter">Mic level (browser-side): -</p>
+
+  <div id="chat"></div>
+  <div id="log"></div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+    const chatEl = document.getElementById('chat');
+
+    function log(msg) {
+      const t = new Date().toLocaleTimeString();
+      logEl.textContent += `[${t}] ${msg}\n`;
+      logEl.scrollTop = logEl.scrollHeight;
+      console.log(msg);
+    }
+
+    // ---- Transcript display -------------------------------------------
+    // One bubble per transcript "segment". The agent's speech arrives as a
+    // single stream that grows in pieces; your own words arrive as repeated
+    // full replacements. Both are handled by showing the accumulated text
+    // of the LATEST stream for each segment.
+    const segments = new Map();   // "identity|segmentId" -> { row, body, lastTs }
+
+    // Renders **bold** without ever using innerHTML: the text comes from a
+    // language model, so it must never be interpreted as HTML.
+    function setFormattedText(el, text) {
+      el.textContent = '';
+      text.split('**').forEach((part, i) => {
+        if (!part) return;
+        if (i % 2 === 1) {
+          const b = document.createElement('strong');
+          b.textContent = part;
+          el.appendChild(b);
+        } else {
+          el.appendChild(document.createTextNode(part));
+        }
+      });
+    }
+
+    function showSegment(identity, isYou, segmentId, ts, text, isFinal) {
+      const key = identity + '|' + segmentId;
+      let seg = segments.get(key);
+      if (!seg) {
+        const row = document.createElement('div');
+        row.className = 'msg ' + (isYou ? 'you' : 'agent');
+        const who = document.createElement('div');
+        who.className = 'who';
+        who.textContent = isYou ? 'You' : 'Agent';
+        const body = document.createElement('div');
+        body.className = 'body';
+        row.appendChild(who);
+        row.appendChild(body);
+        chatEl.appendChild(row);
+        seg = { row, body, lastTs: -1 };
+        segments.set(key, seg);
+      }
+      // A slower, older interim update must not overwrite a newer one.
+      if (ts < seg.lastTs) return;
+      seg.lastTs = ts;
+      setFormattedText(seg.body, text);
+      seg.row.classList.toggle('interim', isYou && !isFinal);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    // ---- Mic level meter ----------------------------------------------
+    // Measures the mic signal inside the browser itself, independent of
+    // LiveKit, so we can tell "the browser can't hear me" apart from
+    // "the browser hears me but the agent doesn't".
+    function startMeter(mediaStreamTrack) {
+      const ctx = new AudioContext();
+      ctx.resume();
+      const src = ctx.createMediaStreamSource(new MediaStream([mediaStreamTrack]));
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      const levelEl = document.getElementById('level');
+      let maxSeen = 0;
+      setInterval(() => {
+        analyser.getFloatTimeDomainData(buf);
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i]));
+        maxSeen = Math.max(maxSeen, peak);
+        levelEl.textContent =
+          `Mic level (browser-side): now ${peak.toFixed(3)} | highest so far ${maxSeen.toFixed(3)}`;
+      }, 200);
+    }
+
+    document.getElementById('connectBtn').onclick = async () => {
+      try {
+        statusEl.textContent = 'Connecting...';
+        const token = prompt('Paste the token generated by generate_token.py:');
+
+        const room = new LivekitClient.Room();
+
+        // The agent's voice arrives as a remote audio track; it has to be
+        // attached to an <audio> element or nothing is audible.
+        room.on(LivekitClient.RoomEvent.TrackSubscribed, (track, publication, participant) => {
+          log(`TrackSubscribed: ${track.kind} from ${participant.identity}`);
+          if (track.kind === LivekitClient.Track.Kind.Audio) {
+            document.body.appendChild(track.attach());
+            log('Attached agent audio to the page -- you should hear it when it speaks.');
+          }
+        });
+
+        // Both what you said and what the agent says arrive on this topic.
+        // Each stream is sent AS the person being transcribed, so the sender's
+        // identity tells us whose words they are.
+        room.registerTextStreamHandler('lk.transcription', async (reader, participantInfo) => {
+          const attrs = reader.info.attributes || {};
+          const segmentId = attrs['lk.segment_id'] || reader.info.id;
+          const isYou = participantInfo.identity === room.localParticipant.identity;
+          const finalAtOpen = attrs['lk.transcription_final'] === 'true';
+          let text = '';
+          try {
+            for await (const chunk of reader) {
+              text += chunk;
+              showSegment(participantInfo.identity, isYou, segmentId, reader.info.timestamp, text, finalAtOpen);
+            }
+          } catch (err) {
+            log('Transcript stream error: ' + err.message);
+          }
+        });
+
+        room.on(LivekitClient.RoomEvent.ParticipantConnected, (p) => {
+          log(`Participant joined the room: ${p.identity}`);
+        });
+
+        room.on(LivekitClient.RoomEvent.ActiveSpeakersChanged, (speakers) => {
+          const names = speakers.map(s => s.identity).join(', ');
+          if (names) log(`Speaking now: ${names}`);
+        });
+
+        room.on(LivekitClient.RoomEvent.Disconnected, () => {
+          log('Disconnected from room');
+          statusEl.textContent = 'Disconnected';
+        });
+
+        await room.connect('ws://localhost:7880', token);
+        log(`Connected to room: ${room.name}`);
+
+        // This click is the user gesture browsers require before audio playback.
+        await room.startAudio();
+        log(`Audio playback allowed: ${room.canPlaybackAudio}`);
+
+        room.remoteParticipants.forEach(p => log(`Already in room: ${p.identity}`));
+
+        await room.localParticipant.setMicrophoneEnabled(true);
+
+        const lp = room.localParticipant;
+        const pub = lp.getTrackPublication
+          ? lp.getTrackPublication(LivekitClient.Track.Source.Microphone)
+          : lp.getTrack(LivekitClient.Track.Source.Microphone);
+        const mst = pub && pub.track && pub.track.mediaStreamTrack;
+        if (mst) {
+          log('Mic device in use: ' + mst.label);
+          document.getElementById('mic').textContent = 'Mic device: ' + mst.label;
+          startMeter(mst);
+        } else {
+          log('Could not find the microphone track to measure.');
+        }
+
+        statusEl.textContent = 'Connected + mic enabled. Talk now.';
+        log('Mic enabled. Speak, then pause.');
+      } catch (err) {
+        statusEl.textContent = 'ERROR: ' + err.message;
+        log('ERROR: ' + err.message);
+        console.error(err);
+      }
+    };
+  </script>
+</body>
+</html>

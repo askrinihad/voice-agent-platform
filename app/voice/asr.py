@@ -91,6 +91,24 @@ def record_audio(
     return output_path
 
 
+def _keep_segment(segment) -> bool:
+    """
+    Whisper invents plausible text ("Thank you.", repeated phrases) when
+    handed silence or noise. These are the guard criteria Whisper itself
+    uses: drop a segment that is probably-not-speech AND low confidence,
+    or whose text is highly repetitive (a looping hallucination).
+    """
+    if segment.no_speech_prob > 0.6 and segment.avg_logprob < -1.0:
+        return False
+    if segment.compression_ratio > 2.4:
+        return False
+    return True
+
+
+def segments_to_text(segments) -> str:
+    return " ".join(s.text for s in segments if _keep_segment(s)).strip()
+
+
 def transcribe(audio_path: str) -> str:
     model = _get_model()
     # language="en" forces English rather than relying on auto-detection --
@@ -105,6 +123,13 @@ def transcribe(audio_path: str) -> str:
         "MRI, CT scan, contrast, colonoscopy, fasting, blood work, "
         "appointment, procedure, surgery, prep instructions, book, schedule."
     )
-    segments, info = model.transcribe(audio_path, language="en", initial_prompt=domain_vocabulary)
-    text = " ".join(segment.text for segment in segments).strip()
-    return text
+    # vad_filter drops non-speech before decoding; condition_on_previous_text=False
+    # stops the repeat-loop hallucinations seen in real testing.
+    segments, info = model.transcribe(
+        audio_path,
+        language="en",
+        initial_prompt=domain_vocabulary,
+        vad_filter=True,
+        condition_on_previous_text=False,
+    )
+    return segments_to_text(segments)

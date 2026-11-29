@@ -11,12 +11,26 @@ UNVERIFIED beyond structural correctness -- needs a real LiveKit session
 with real audio to confirm actual transcription quality/behavior.
 """
 
+import asyncio
 import tempfile
 from livekit.agents import stt as stt_mod
 from livekit.agents.utils.audio import merge_frames
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, NOT_GIVEN
 
 from app.voice.asr import transcribe
+
+
+def _transcribe_blocking(wav_bytes: bytes) -> str:
+    """
+    The actual blocking work, isolated into its own plain (non-async)
+    function so it can be handed to asyncio.to_thread -- writing the
+    temp file AND running faster-whisper both block, so both belong
+    here, off the main event loop.
+    """
+    with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
+        tmp.write(wav_bytes)
+        tmp.flush()
+        return transcribe(tmp.name)
 
 
 class WhisperSTT(stt_mod.STT):
@@ -31,13 +45,12 @@ class WhisperSTT(stt_mod.STT):
         frame = merge_frames(buffer)
         wav_bytes = frame.to_wav_bytes()
 
-        # Our existing transcribe() takes a file PATH, not raw bytes --
-        # write to a real temp file rather than changing that function's
-        # interface, since it's already proven working from Day 5.
-        with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
-            tmp.write(wav_bytes)
-            tmp.flush()
-            text = transcribe(tmp.name)
+        # Real testing showed LiveKit warning "event loop blocked" --
+        # faster-whisper's transcribe() is a real, synchronous, CPU-bound
+        # call; running it directly here would freeze ALL audio handling
+        # (including the user's OWN mic input) for its whole duration.
+        # asyncio.to_thread runs it in a background thread instead.
+        text = await asyncio.to_thread(_transcribe_blocking, wav_bytes)
 
         return stt_mod.SpeechEvent(
             type=stt_mod.SpeechEventType.FINAL_TRANSCRIPT,
