@@ -1,12 +1,34 @@
 """
-Chunking strategy: split by markdown section (## headers) first, THEN by
-sentence within each section, with a small sentence overlap between
-chunks. Splitting by section first keeps each chunk topically coherent
-(e.g. never mixes "day before" instructions with "day of" instructions
-in one chunk) -- sentence-aware chunking alone doesn't guarantee that.
+Chunking strategy: split by section FIRST, then by sentence within each
+section, with a small sentence overlap between chunks. Splitting by section
+first keeps each chunk topically coherent -- and, crucially, keeps different
+procedures that share one source page (colonoscopy vs virtual colonoscopy vs
+flexible sigmoidoscopy) in separate chunks, each labelled with its own heading.
+
+Sections start at: markdown "## " lines (the source URL), question headings
+ending in "?", "For a/an ...:" sub-headings, and a list of known plain-line
+headings from the fetched source pages. Add to KNOWN_HEADINGS when you add
+documents whose headings are plain lines.
 """
 
 import re
+
+KNOWN_HEADINGS = {h.lower() for h in (
+    # CT (Stanford)
+    "Before the Computed Tomography (CT) Scan", "Before the Procedure",
+    # MRI (MedlinePlus)
+    "Alternative Names", "How the Test is Performed", "How to Prepare for the Test",
+    "How the Test will Feel", "Why the Test is Performed", "Normal Results",
+    "What Abnormal Results Mean", "Risks",
+    # Outpatient surgery (MedlinePlus)
+    "The day of your surgery - adult", "The night before your surgery",
+    "What to Expect Before Surgery", "What to Expect on the day of Surgery",
+    "What to Expect After Surgery", "What to Expect Going Home",
+    "Medicines", "Washing Your Skin", "Eating and Drinking Before Surgery",
+    "Symptoms to Report", "What you Should Pack",
+)}
+
+SUBHEADING_RE = re.compile(r"^For (?:a|an) [^.]{3,100}:$")
 
 
 def split_into_sentences(text: str) -> list[str]:
@@ -18,40 +40,66 @@ def split_into_sentences(text: str) -> list[str]:
     return [s.strip() for s in sentences if s.strip()]
 
 
+def classify_heading(line: str):
+    """Return 'sub', 'major', or None for a plain line of the document."""
+    s = line.strip()
+    if not s or len(s) > 160:
+        return None
+    if SUBHEADING_RE.match(s):
+        return "sub"
+    if s.endswith("?") or s.lower() in KNOWN_HEADINGS:
+        return "major"
+    return None
+
+
 def split_into_sections(markdown_text: str) -> list[tuple[str, str]]:
     """
-    Returns a list of (header, body) pairs. The top-level "# Title" line
-    is skipped as a header (it's not useful context on its own); "##"
-    subheaders become the section header for everything under them.
+    Returns (label, body) pairs. The label is "Source: URL | section | sub-section"
+    with the parts that exist. The top-level "# Title" line is skipped.
     """
-    lines = markdown_text.strip().split("\n")
     sections = []
-    current_header = ""
-    current_body_lines = []
+    source = ""
+    major = ""
+    sub = ""
+    body = []
 
-    for line in lines:
+    def label() -> str:
+        return " | ".join(p for p in (source, major, sub.rstrip(":")) if p)
+
+    def flush():
+        text = "\n".join(body).strip()
+        if text:
+            sections.append((label(), text))
+        body.clear()
+
+    for line in markdown_text.strip().split("\n"):
         if line.startswith("## "):
-            if current_body_lines:
-                sections.append((current_header, "\n".join(current_body_lines).strip()))
-            current_header = line.lstrip("#").strip()
-            current_body_lines = []
+            flush()
+            source = line.lstrip("#").strip()
+            major = ""
+            sub = ""
         elif line.startswith("# "):
             continue  # skip the top-level title
         else:
-            current_body_lines.append(line)
-
-    if current_body_lines:
-        sections.append((current_header, "\n".join(current_body_lines).strip()))
-
-    return [(h, b) for h, b in sections if b]
+            kind = classify_heading(line)
+            if kind == "major":
+                flush()
+                major = line.strip()
+                sub = ""
+            elif kind == "sub":
+                flush()
+                sub = line.strip()
+            else:
+                body.append(line)
+    flush()
+    return sections
 
 
 def chunk_document(markdown_text: str, sentences_per_chunk: int = 3, overlap: int = 1) -> list[str]:
     """
     Returns a flat list of chunk strings, each prefixed with its section
-    header for context (helps retrieval -- a chunk that just says "Take
-    the second dose at the time instructed" is meaningless without
-    knowing it's from "The morning of").
+    label for context (a chunk that just says "You do not need anesthesia"
+    is meaningless -- and dangerous -- without knowing WHICH test it is about).
     """
     chunks = []
     step = max(sentences_per_chunk - overlap, 1)

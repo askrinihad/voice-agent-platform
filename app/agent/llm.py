@@ -382,20 +382,30 @@ def _with_prefetched_context(state):
     recent_user = [msg["content"] for msg in messages if msg.get("role") == "user"][-3:]
     if any(re.search(BOOKING_INTENT_RE, t, re.I) for t in recent_user):
         return state  # booking conversation: let the model call the booking tools itself
-    if not re.search(PREFETCH_PROCEDURE_RE, question, re.I):
-        return state
+    earlier_users = [msg["content"] for msg in messages[:-1] if msg.get("role") == "user"]
+    if re.search(PREFETCH_PROCEDURE_RE, question, re.I):
+        query = question
+        if len(question.split()) <= 4 and earlier_users:
+            # short reply such as "A colonoscopy.": the intent lives in the earlier question
+            query = earlier_users[-1] + " " + question
+    else:
+        # longer follow-up naming no procedure: borrow the procedure from earlier
+        earlier = [c for c in earlier_users if re.search(PREFETCH_PROCEDURE_RE, c, re.I)]
+        if not earlier or len(question.split()) < 4:
+            return state
+        query = earlier[-1] + " " + question
     try:
         from app.agent.tools import search_knowledge_base
         started = time.perf_counter()
-        result = search_knowledge_base(query=question, domain=state["domain"])
-        print(f"[PREFETCH] {time.perf_counter() - started:.1f}s query={question!r} -> {result[:300]!r}", flush=True)
+        result = search_knowledge_base(query=query, domain=state["domain"])
+        print(f"[PREFETCH] {time.perf_counter() - started:.1f}s query={query!r} -> {result[:300]!r}", flush=True)
     except Exception as e:
         print(f"[PREFETCH] failed, falling back to model-driven search: {e!r}", flush=True)
         return state
     call_id = "prefetch-" + uuid.uuid4().hex[:8]
     injected = [
         {"role": "assistant", "content": "", "tool_call": {
-            "tool_use_id": call_id, "tool_name": "search_knowledge_base", "tool_input": {"query": question}}},
+            "tool_use_id": call_id, "tool_name": "search_knowledge_base", "tool_input": {"query": query}}},
         {"role": "tool", "content": result, "tool_use_id": call_id},
     ]
     return {**state, "messages": messages + injected}
