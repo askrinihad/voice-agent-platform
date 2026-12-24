@@ -105,8 +105,40 @@ def _keep_segment(segment) -> bool:
     return True
 
 
+# Stock phrases Whisper-style models emit on silence or noise (training-data
+# artifacts such as video outros). Matched after lowercasing and stripping
+# punctuation. Add to these lists whenever a new junk phrase shows up in agent.log.
+HALLUCINATION_SUBSTRINGS = (
+    "thank you for watching",
+    "thanks for watching",
+    "end of the video",
+    "like and subscribe",
+    "subscribe to",
+    "see you in the next",
+    "please subscribe",
+)
+HALLUCINATION_EXACT = {
+    "you", "bye", "bye bye", "thank you", "thanks", "thank you very much",
+    "oh", "ah", "uh", "um", "hmm", "huh", "mm", "mhm",
+}
+
+
+def _normalize(text: str) -> str:
+    import re
+    return re.sub(r"[^a-z' ]", "", text.lower()).strip()
+
+
+def _is_hallucination(text: str) -> bool:
+    t = _normalize(text)
+    if not t or t in HALLUCINATION_EXACT:
+        return True
+    return any(p in t for p in HALLUCINATION_SUBSTRINGS)
+
+
 def segments_to_text(segments) -> str:
-    return " ".join(s.text for s in segments if _keep_segment(s)).strip()
+    kept = [s.text for s in segments if _keep_segment(s) and not _is_hallucination(s.text)]
+    text = " ".join(kept).strip()
+    return "" if _is_hallucination(text) else text
 
 
 def transcribe(audio_path: str) -> str:
@@ -131,5 +163,6 @@ def transcribe(audio_path: str) -> str:
         initial_prompt=domain_vocabulary,
         vad_filter=True,
         condition_on_previous_text=False,
+        temperature=0.0,  # no fallback retries: they cost seconds and the high-temperature ones invent text
     )
     return segments_to_text(segments)

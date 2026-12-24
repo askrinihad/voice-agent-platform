@@ -112,6 +112,29 @@ def build_openai_tool_definitions(domain_config: dict) -> list:
     return tools
 
 
+VOICE_STYLE = (
+    "VOICE MODE: your reply will be spoken aloud, not read. Answer in at most "
+    "three short, natural sentences (about 60 words). No lists, bullets, headings, "
+    "bold, or source names -- say numbers and times the way a person would say them. "
+    "Give the single most important point first, then offer more detail "
+    "(for example: \"Want me to go through the rest?\"). All rules above still apply "
+    "in full: search the knowledge base first, never give medical advice, and for "
+    "medication topics include one short sentence telling them to confirm with their "
+    "care team. "
+    "Only offer actions you can really perform: answer prep questions, check "
+    "availability, book an appointment, or escalate to the care team. Never offer "
+    "a waitlist, reminders, callbacks, or anything else."
+)
+
+
+def _system_prompt(domain_config: dict) -> str:
+    import os
+    prompt = domain_config["safety_boundary"]
+    if os.environ.get("VOICE_MODE") == "1":
+        prompt = prompt + "\n\n" + VOICE_STYLE
+    return prompt
+
+
 def build_openai_messages(messages: list, system_prompt: str) -> list:
     """
     OpenAI-compatible format (unlike Anthropic!) DOES accept a "tool"
@@ -148,6 +171,33 @@ def build_openai_messages(messages: list, system_prompt: str) -> list:
     return api_messages
 
 
+TEXT_TOOL_NAMES = ("search_knowledge_base", "web_search", "check_availability", "book_appointment")
+
+
+def _parse_text_tool_call(content: str):
+    """
+    Small local models sometimes WRITE a tool call as text, e.g.
+    '[search_knowledge_base(query="MRI")]', instead of emitting a structured
+    tool call. Without this, that text is treated as the final answer and
+    spoken aloud. Only known tool names and literal keyword arguments are
+    accepted (parsed with ast, never eval); anything else returns None.
+    """
+    import ast, re, uuid
+    m = re.search(r"\[?\s*(" + "|".join(TEXT_TOOL_NAMES) + r")\((.*?)\)\s*\]?\s*$", content.strip(), re.S)
+    if not m:
+        return None
+    try:
+        call = ast.parse(f"{m.group(1)}({m.group(2)})", mode="eval").body
+        if not isinstance(call, ast.Call) or call.args:
+            return None
+        tool_input = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords if kw.arg}
+    except Exception:
+        return None
+    if not tool_input:
+        return None
+    return {"tool_use_id": "text-" + uuid.uuid4().hex[:12], "tool_name": m.group(1), "tool_input": tool_input}
+
+
 def parse_openai_response(response) -> Message:
     """
     Same job as parse_response(), for Ollama's OpenAI-compatible shape.
@@ -169,6 +219,10 @@ def parse_openai_response(response) -> Message:
             },
         }
 
+    text_call = _parse_text_tool_call(message.content or "")
+    if text_call:
+        return {"role": "assistant", "content": "", "tool_call": text_call}
+
     return {
         "role": "assistant",
         "content": message.content or "",
@@ -188,7 +242,7 @@ def call_llm_local(state: AgentState):
 
     domain_config = get_domain_config(state["domain"])
     tool_definitions = build_openai_tool_definitions(domain_config)
-    api_messages = build_openai_messages(state["messages"], domain_config["safety_boundary"])
+    api_messages = build_openai_messages(state["messages"], _system_prompt(domain_config))
 
     response = client.chat.completions.create(
         model=LOCAL_MODEL,
@@ -259,7 +313,7 @@ def call_llm(state: AgentState):
     response = client.messages.create(
         model=domain_config["model"],
         max_tokens=1024,
-        system=domain_config["safety_boundary"],  # the domain's rules of engagement
+        system=_system_prompt(domain_config),  # the domain's rules of engagement
         tools=tool_definitions,
         messages=api_messages,
     )
@@ -303,6 +357,50 @@ def parse_response(response) -> Message:
     }
 
 
+PREFETCH_PROCEDURE_RE = r"\b(colonoscop\w*|mri|ct|cat scan|surger\w*|anesthesia|anaesthesia|blood ?work|blood test\w*|fasting)\b"
+
+
+BOOKING_INTENT_RE = r"\b(book\w*|appointment\w*|schedul\w*|reschedul\w*|availab\w*|slot\w*)\b"
+
+
+def _with_prefetched_context(state):
+    """
+    VOICE_MODE only: when the user's message names a procedure, run the
+    knowledge-base search in code (using their full sentence) and hand the
+    model the result as if it had already called the tool. This removes one
+    model call and no longer depends on a small local model emitting a
+    correctly formatted tool call. The injected messages are only used for
+    this model call; they are not written back to the graph state.
+    """
+    import re, time, uuid
+    if os.environ.get("VOICE_MODE") != "1" or state.get("tool_call_count", 0) != 0:
+        return state
+    messages = state["messages"]
+    if not messages or messages[-1].get("role") != "user":
+        return state
+    question = messages[-1]["content"]
+    recent_user = [msg["content"] for msg in messages if msg.get("role") == "user"][-3:]
+    if any(re.search(BOOKING_INTENT_RE, t, re.I) for t in recent_user):
+        return state  # booking conversation: let the model call the booking tools itself
+    if not re.search(PREFETCH_PROCEDURE_RE, question, re.I):
+        return state
+    try:
+        from app.agent.tools import search_knowledge_base
+        started = time.perf_counter()
+        result = search_knowledge_base(query=question, domain=state["domain"])
+        print(f"[PREFETCH] {time.perf_counter() - started:.1f}s query={question!r} -> {result[:300]!r}", flush=True)
+    except Exception as e:
+        print(f"[PREFETCH] failed, falling back to model-driven search: {e!r}", flush=True)
+        return state
+    call_id = "prefetch-" + uuid.uuid4().hex[:8]
+    injected = [
+        {"role": "assistant", "content": "", "tool_call": {
+            "tool_use_id": call_id, "tool_name": "search_knowledge_base", "tool_input": {"query": question}}},
+        {"role": "tool", "content": result, "tool_use_id": call_id},
+    ]
+    return {**state, "messages": messages + injected}
+
+
 def decide(state: AgentState) -> Message:
     """
     Glue: call whichever provider is active, then parse whatever it
@@ -315,6 +413,7 @@ def decide(state: AgentState) -> Message:
     provider = os.environ.get("LLM_PROVIDER", "anthropic")
 
     if provider == "local":
+        state = _with_prefetched_context(state)
         response = call_llm_local(state)
         return parse_openai_response(response)
 
