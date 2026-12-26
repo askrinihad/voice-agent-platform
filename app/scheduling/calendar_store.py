@@ -38,8 +38,22 @@ _AVAILABLE_SLOTS = {
 _BOOKINGS = []
 
 
+def _normalize_procedure(name: str) -> str:
+    """'Colonoscopy ' / 'MRI with contrast' / 'mri-with-contrast' -> store key.
+    Formatting only: no aliases, so 'MRI' is NOT silently turned into a
+    different procedure."""
+    return "_".join(name.strip().lower().replace("-", " ").split())
+
+
+def _parse_slot(slot_iso: str) -> datetime:
+    """Parse the model's ISO string into a naive local datetime. A trailing
+    'Z' or '+00:00' would otherwise make it timezone-aware and never equal
+    to the naive slots in the store."""
+    return datetime.fromisoformat(slot_iso.strip()).replace(tzinfo=None)
+
+
 def get_available_slots(procedure: str) -> list[datetime]:
-    return _AVAILABLE_SLOTS.get(procedure, [])
+    return _AVAILABLE_SLOTS.get(_normalize_procedure(procedure), [])
 
 
 def book_slot(procedure: str, slot_iso: str) -> dict:
@@ -48,15 +62,29 @@ def book_slot(procedure: str, slot_iso: str) -> dict:
     datetime string (e.g. "2026-09-15T09:00:00") -- this is the format
     the model will provide, since it can only pass strings/numbers as
     tool arguments, not real datetime objects.
-    """
-    slot = datetime.fromisoformat(slot_iso)
-    available = _AVAILABLE_SLOTS.get(procedure, [])
 
+    Idempotent: asking again for a slot that is already booked returns the
+    SAME booking (success, "already_booked") instead of an error. Otherwise
+    a repeated "yes, book it" makes the agent tell the patient the slot is
+    gone when they actually hold it. (The mock has no patient identity; a
+    real system would key this on patient id + an idempotency key.)
+    """
+    key = _normalize_procedure(procedure)
+    try:
+        slot = _parse_slot(slot_iso)
+    except ValueError:
+        return {"success": False, "reason": "invalid_slot_format"}
+
+    for booking in _BOOKINGS:
+        if booking["procedure"] == key and booking["slot"] == slot:
+            return {"success": True, "booking": booking, "already_booked": True}
+
+    available = _AVAILABLE_SLOTS.get(key, [])
     if slot not in available:
         return {"success": False, "reason": "slot_not_available"}
 
     available.remove(slot)
     confirmation_id = f"CONF-{len(_BOOKINGS) + 1000}"
-    booking = {"procedure": procedure, "slot": slot, "confirmation_id": confirmation_id}
+    booking = {"procedure": key, "slot": slot, "confirmation_id": confirmation_id}
     _BOOKINGS.append(booking)
     return {"success": True, "booking": booking}
