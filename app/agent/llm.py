@@ -127,9 +127,19 @@ VOICE_STYLE = (
 )
 
 
+BOOKING_FACTS = (
+    "BOOKING CONFIRMATIONS: after book_appointment succeeds, state only the "
+    "confirmation ID, the procedure, and the date and time exactly as they appear "
+    "in the tool result. Do not add arrival times, things to bring, preparation "
+    "steps, or any other instructions or advice that the tool result does not "
+    "contain. If the patient wants preparation instructions, offer to look them "
+    "up in the knowledge base."
+)
+
+
 def _system_prompt(domain_config: dict) -> str:
     import os
-    prompt = domain_config["safety_boundary"]
+    prompt = domain_config["safety_boundary"] + "\n\n" + BOOKING_FACTS
     if os.environ.get("VOICE_MODE") == "1":
         prompt = prompt + "\n\n" + VOICE_STYLE
     return prompt
