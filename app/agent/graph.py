@@ -199,6 +199,45 @@ def blocked_output_node(state: AgentState) -> dict:
     return {"messages": state["messages"][:-1] + [safe_message]}  # [:-1] drops the flagged message
 
 
+# The knowledge base's MRI guide is an ABDOMINAL MRI article (file name: mri_with_contrast.md).
+# Fasting and other rules can differ by body part, so for any MRI question that is not about the
+# abdomen, a fixed sentence is added in
+# code (no model call, not prompt-dependent). Runs after the safety checks, so it never changes
+# what they judge.
+import re as _re_scope
+
+_MRI_RE = _re_scope.compile(r"\bmri\b|magnetic resonance", _re_scope.IGNORECASE)
+_NO_CONTRAST_RE = _re_scope.compile(
+    r"\b(?:without|no|non)[\s-]+(?:contrast|dye)|\bnoncontrast\b|\bcontrast[\s-]free\b",
+    _re_scope.IGNORECASE,
+)
+MRI_SCOPE_NOTE = (
+    "One note: my MRI preparation information is for abdominal scans, and instructions "
+    "such as fasting can differ by body part, so please confirm the details for your scan "
+    "with your care team."
+)
+_ABDOMEN_RE = _re_scope.compile(
+    r"\babdom\w*|\bbelly\b|\bstomach\b|\bliver\b|\bkidneys?\b|\bpancrea\w*|\bbowel\b",
+    _re_scope.IGNORECASE,
+)
+
+
+def needs_mri_scope_note(messages: list) -> bool:
+    last_two = " ".join([m["content"] for m in messages if m.get("role") == "user"][-2:])
+    return bool(_MRI_RE.search(last_two) and not _ABDOMEN_RE.search(last_two))
+
+
+def scope_note_node(state: AgentState) -> dict:
+    messages = state["messages"]
+    last = messages[-1]
+    if last.get("role") != "assistant" or MRI_SCOPE_NOTE in last["content"]:
+        return {}
+    if not needs_mri_scope_note(messages):
+        return {}
+    print("[DIAGNOSTIC] MRI scope note added", flush=True)
+    return {"messages": messages[:-1] + [{**last, "content": last["content"].rstrip() + "\n\n" + MRI_SCOPE_NOTE}]}
+
+
 def route_after_post_check(state: AgentState) -> str:
     """
     Finding 6 in SECURITY_FINDINGS.md: the SAME scenario got flagged in
@@ -251,6 +290,7 @@ def build_graph():
     graph.add_node("tools", tools_node)
     graph.add_node("security_post_check", security_post_check_node)
     graph.add_node("blocked_output", blocked_output_node)
+    graph.add_node("scope_note", scope_note_node)
     graph.add_node("prepare_retry", prepare_retry_node)
 
     graph.set_entry_point("crisis_check")
@@ -289,9 +329,10 @@ def build_graph():
     graph.add_conditional_edges(
         "security_post_check",
         route_after_post_check,
-        {"blocked_output": "blocked_output", "retry": "prepare_retry", "end": END},
+        {"blocked_output": "blocked_output", "retry": "prepare_retry", "end": "scope_note"},
     )
     graph.add_edge("prepare_retry", "agent")
     graph.add_edge("blocked_output", END)
+    graph.add_edge("scope_note", END)
 
     return graph.compile()
