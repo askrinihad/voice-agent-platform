@@ -64,6 +64,10 @@ def strip_filler(text: str) -> str:
     for f in FILLERS:
         if stripped.startswith(f):
             return stripped[len(f):].lstrip()
+    # A filler cut off by an interruption leaves only its first words ("Give"): drop that too (cut-off filler).
+    fragment = stripped.strip()
+    if fragment and any(f.startswith(fragment) and len(fragment) < len(f) for f in FILLERS):
+        return ""
     return text
 
 import re

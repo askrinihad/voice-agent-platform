@@ -98,6 +98,14 @@ def _keep_segment(segment) -> bool:
     uses: drop a segment that is probably-not-speech AND low confidence,
     or whose text is highly repetitive (a looping hallucination).
     """
+    import os
+    # Stricter than Whisper's own rule below. Measured on live clips: real questions had
+    # no_speech_prob <= 0.03 and avg_logprob >= -0.34, while the phantom ones ("Mm-hmm.",
+    # "We'll see you in a minute.") had >= 0.29 and <= -0.89. Small sample, so tunable;
+    # STT_DROP_NSP=1 turns this rule off.
+    if (segment.no_speech_prob > float(os.environ.get("STT_DROP_NSP", "0.2"))
+            and segment.avg_logprob < float(os.environ.get("STT_DROP_LOGPROB", "-0.7"))):
+        return False
     if segment.no_speech_prob > 0.6 and segment.avg_logprob < -1.0:
         return False
     if segment.compression_ratio > 2.4:
