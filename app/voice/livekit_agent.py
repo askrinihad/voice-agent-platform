@@ -282,6 +282,7 @@ class MedicalPrepAgent(Agent):
             if not graph_task.done():
                 graph_task.cancel()
 
+        _record_turn_duration(time.perf_counter() - started)
         final_message = result["messages"][-1]
         print(
             f"[DIAGNOSTIC] graph.ainvoke() RETURNED after {time.perf_counter() - started:.1f}s. "
@@ -290,6 +291,15 @@ class MedicalPrepAgent(Agent):
         )
         print(f"[TIMING] {_format_stage_delta(stages_before, _stage_totals())}", flush=True)
         yield final_message["content"]
+
+
+def _record_turn_duration(seconds: float) -> None:
+    """Feed voice turns into the same turn-duration histogram the CLI uses (app/main.py)."""
+    try:
+        from app.observability.metrics import agent_turn_duration
+        agent_turn_duration.observe(seconds)
+    except Exception as e:  # metrics must never break a call
+        print(f"[METRICS] could not record turn duration: {e}", flush=True)
 
 
 def _warm_ollama():
@@ -316,7 +326,19 @@ def _warm_ollama():
         print(f"[WARMUP] ollama warm-up failed ({type(e).__name__}: {e}); the first turn will pay for it", flush=True)
 
 
+def _start_metrics_once():
+    """Expose /metrics from THIS process. In voice mode each call runs in its own process, and the
+    counters live in that process, so the server has to start here (app/main.py only does it for
+    the CLI). A busy port (another call still running) is reported, never fatal."""
+    try:
+        from app.observability.metrics import start_metrics_server
+        start_metrics_server()
+    except OSError as e:
+        print(f"[METRICS] not started: {e}", flush=True)
+
+
 def prewarm(proc):
+    _start_metrics_once()
     """
     Runs once in each worker process BEFORE a user connects, so the first turn
     does not pay for loading models. A step that fails is reported and skipped:

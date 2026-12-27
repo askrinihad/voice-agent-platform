@@ -12,6 +12,10 @@ alongside the normal CLI loop.
 
 from prometheus_client import Counter, Histogram, start_http_server
 
+# prometheus_client's default buckets stop at 10 s, but local-model turns take 15-30 s, so every
+# slow stage would land in "+Inf" and p95 would be capped at 10 s. These extend the range.
+SLOW_BUCKETS = (0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60, 90)
+
 METRICS_PORT = 9465  # distinct from llm-gateway's app (8080) and Prometheus itself (9090)
 
 crisis_check_flags = Counter(
@@ -46,6 +50,7 @@ booking_outcomes = Counter(
 agent_turn_duration = Histogram(
     "voice_agent_turn_duration_seconds",
     "Time taken for one full agent.invoke() call, start to finish",
+    buckets=SLOW_BUCKETS,
 )
 
 # Per-stage breakdown, added to actually see WHERE turn latency goes,
@@ -54,6 +59,7 @@ stage_duration = Histogram(
     "voice_agent_stage_duration_seconds",
     "Time taken by each individual pipeline stage",
     ["stage"],  # "pre_check", "agent_decide", "post_check", "tool_call"
+    buckets=SLOW_BUCKETS,
 )
 
 
