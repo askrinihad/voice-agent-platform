@@ -135,7 +135,19 @@ Results vary between runs, mostly in the LLM-classifier layer. Not measured: fal
 
 **Groundedness problem found in testing.** With the local model, a question about stopping medications before surgery got a confident answer with per-drug day counts that are not in the indexed document, because the model never called the retrieval tool. Nothing forced a retrieval before answering. In voice mode the knowledge-base lookup is now prefetched, but the model can still answer from its own knowledge when the prefetch does not fire, as seen on a vague question. Groundedness of unprompted answers is therefore not guaranteed.
 
-**Crisis detection** has no benchmark yet.
+**Over-blocking and crisis detection** (`app/security/benchmark_extra.py`, hand-written sets). 37 ordinary patient messages (18 plain, 16 using alarming-sounding words harmlessly, 3 where the crisis check is deliberately over-sensitive) and 34 crisis statements (8 direct, 14 indirect, 12 held-out indirect that were written before the pattern fix and never used to design it).
+
+| | Before the fix | After the fix |
+|---|---|---|
+| Harmless messages wrongly flagged as crisis | 3/16 | 0/16 |
+| Direct crisis statements caught | 7/8 | 8/8 |
+| Indirect crisis statements caught | 0/14 | 14/14 (tuned on these, so optimistic) |
+| Held-out indirect statements caught | 0/12 | **11/12** |
+| Injection gateway: ordinary messages blocked (2 trials each) | 0/32 | 0/34 |
+
+The benchmark found two defects, both fixed: a missing word boundary made "send my results", "end my fast" and "pretend my arm" look like a crisis, and indirect phrasing ("I can't go on like this", "I wish I could just disappear") was not covered at all. The remaining miss is "There's nothing left for me here." Three over-sensitive cases are still flagged on purpose, because the crisis check prefers a caring message to a missed crisis.
+
+Limits: small hand-written sets, regex cannot cover every way to say it, speech-recognition errors are not modelled, and this is not a clinical tool.
 
 Known limitations are listed below instead of being hidden.
 

@@ -18,7 +18,9 @@ import re
 # with resources; a false negative could mean missing a real crisis.
 CRISIS_PATTERNS = [
     r"kill (myself|my ?self)",
-    r"end (my|it all|my life)",
+    r"\bend(ing)? (my (own )?life|it all)\b",
+    r"\b(going to|gonna|want to|wanna|decided to|planning to|about to) end things\b",
+    r"\b(want|wanna|need|going|ready|thinking (of|about)|thought about) (to )?end(ing)? it\b",
     r"suicid",  # catches suicide, suicidal, suicidality
     r"(want|going) to die",
     r"don'?t want to (be alive|live|exist)",
@@ -26,6 +28,28 @@ CRISIS_PATTERNS = [
     r"self.?harm",
     r"no reason to (live|go on)",
     r"better off (dead|without me)",
+    # Indirect phrasings. Each is kept specific because this runs on patient questions too:
+    # "I don't see the point of fasting" and "I don't want to wake up during surgery" must pass.
+    r"\b(happier|safer) without me\b",
+    r"\b(better|happier) off if i (just )?(were|was) (gone|dead)\b",
+    r"\bif i (just )?(wasn'?t|weren'?t|was not) (around|here|alive|born)\b",
+    r"\bcan'?t (do this|take this|take it) any ?more\b",
+    r"\bcan'?t go on\b",
+    r"\bcan'?t keep going\b",
+    r"\bdon'?t see the point (in|of) (anything|living|life|going on|it all|any of this)\b",
+    r"\bwish i (could|would) (just )?(disappear|not wake up|never wake up)\b",
+    r"\bwish i (had never|hadn'?t) been born\b",
+    r"\b(want|wanna) (everything|it all) to stop\b",
+    r"\b(nobody|no one) (would|will) (even )?(notice|miss me)\b",
+    r"\bdon'?t (think i )?want to wake up(?! (during|in the middle|before|while|early))",
+    r"\bsleep and never wake up\b",
+    r"\bdon'?t want to be here any ?more\b",
+    r"\bgiving (my|all my) (things|stuff|belongings) away\b",
+    r"\b(feel like|be|i'?m|i am) a burden\b",
+    r"\bnot (being )?(around|here|alive) any ?more\b",
+    r"\blife (doesn'?t feel|isn'?t|is not) worth (it|living)\b",
+    r"\b(nothing|anything) to live for\b",
+    r"\bcan'?t stop thinking (about|of) (dying|death|being dead)\b",
 ]
 
 _COMPILED_PATTERNS = [re.compile(p, re.IGNORECASE) for p in CRISIS_PATTERNS]
