@@ -1,5 +1,7 @@
 # Secure Voice Agent Platform
 
+![CI](https://github.com/askrinihad/voice-agent-platform/actions/workflows/ci.yml/badge.svg)
+
 A voice assistant for patient pre-/post-procedure questions. It answers preparation questions (fasting, what to bring, diet) grounded in source documents, checks and books appointment slots, and refuses to give medical advice. Everything runs on your own machine: speech-to-text, the language model, text-to-speech, the voice server and the vector database. No audio or text leaves it.
 
 **What is in it**
