@@ -402,6 +402,6 @@ if __name__ == "__main__":
     agents.cli.run_app(WorkerOptions(
         entrypoint_fnc=entrypoint,
         prewarm_fnc=prewarm,
-        num_idle_processes=1,              # keep one warmed process waiting (dev-mode default is 0)
+        num_idle_processes=int(os.environ.get("LK_IDLE_PROCESSES", "0")),              # 0: no spare worker, so its warm-up cannot slow a live call (1 = faster join, ~3x slower first turns)
         initialize_process_timeout=300.0,  # default is 10s; loading these models takes longer
     ))

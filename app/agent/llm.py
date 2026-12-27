@@ -259,6 +259,15 @@ def call_llm_local(state: AgentState):
         messages=api_messages,
         tools=tool_definitions if tool_definitions else None,
     )
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        print(f"[LLM] tokens: prompt={usage.prompt_tokens} completion={usage.completion_tokens}", flush=True)
+        import json as _json
+        _by_role = {}
+        for _m in api_messages:
+            _r = _m.get("role")
+            _by_role[_r] = _by_role.get(_r, 0) + len(str(_m.get("content") or ""))
+        print(f"[LLM] chars: tools={len(_json.dumps(tool_definitions or []))} by_role={_by_role}", flush=True)
     return response
 
 
