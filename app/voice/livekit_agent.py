@@ -41,6 +41,31 @@ ALLOW_INTERRUPTIONS = os.environ.get("ALLOW_INTERRUPTIONS", "1") == "1"
 
 MAX_HISTORY_MESSAGES = 8
 
+import itertools
+
+# While the graph works (~15-25 s on this hardware) the agent says a short filler so the
+# caller does not sit in silence. It is only spoken if the graph has not answered within
+# FILLER_DELAY_SECONDS, so instant replies (crisis responses, blocks) are never delayed by it.
+# Switch off with VOICE_FILLER=0.
+FILLERS = ("One moment.", "Let me check.", "Give me a second.")
+FILLER_ENABLED = os.environ.get("VOICE_FILLER", "1") != "0"
+FILLER_DELAY_SECONDS = 1.5
+_filler_cycle = itertools.cycle(FILLERS)
+
+
+def next_filler() -> str:
+    return next(_filler_cycle)
+
+
+def strip_filler(text: str) -> str:
+    """The filler ends up in LiveKit's chat history as part of the assistant message.
+    Remove it before the history goes back to the model, or the model starts copying it."""
+    stripped = text.lstrip()
+    for f in FILLERS:
+        if stripped.startswith(f):
+            return stripped[len(f):].lstrip()
+    return text
+
 import re
 
 # Turns that deserve NO reply: stop/wait words (the interruption already silenced the
@@ -52,6 +77,41 @@ _SILENT_TURN_RE = re.compile(
     r"|mm+[\s-]*hm+|uh[\s-]*huh|mhm+|hm+|uh|um|ah|oh)\W*$",
     re.IGNORECASE,
 )
+
+
+# Pleasantries get a fixed reply without running the graph: no model call, no filler, ~2 s
+# instead of ~15-20 s. This is safe because the input must match a narrow whole-message pattern
+# and the output is fixed text with no medical content, so there is nothing to attack or to get wrong.
+# "Okay, thank you" can also be a YES to a question the agent just asked ("Shall I book it?"),
+# so plain thanks only gets the canned reply when the agent's last message was not a question.
+# Declines ("no thanks", "that's all") can never be a yes, so they always qualify.
+_GRATITUDE_RE = re.compile(
+    r"^\W*(?:(?:ok|okay|alright|great|perfect|cool|got it|i see|understood)\W+)?"
+    r"(?:thanks|thank you)(?:\W+(?:so much|very much|a lot|again))?\W*$",
+    re.IGNORECASE,
+)
+_DECLINE_RE = re.compile(
+    r"^\W*(?:no\W+(?:thanks|thank you)"
+    r"|(?:no\W+)?(?:that['\u2019]?s|that is)\W+(?:all|it)(?:\W+(?:thanks|thank you))?)\W*$",
+    re.IGNORECASE,
+)
+GRATITUDE_REPLY = "You're welcome! Let me know if there's anything else I can help with."
+DECLINE_REPLY = "Alright. Let me know if there's anything else I can help with."
+
+
+def canned_reply(messages: list):
+    """Fixed reply for a pure thank-you / decline, else None (run the graph as usual)."""
+    if not messages or messages[-1]["role"] != "user":
+        return None
+    text = messages[-1]["content"]
+    if _DECLINE_RE.match(text):
+        return DECLINE_REPLY
+    if _GRATITUDE_RE.match(text):
+        previous = next((m for m in reversed(messages[:-1]) if m["role"] == "assistant"), None)
+        if previous is not None and "?" in previous["content"]:
+            return None
+        return GRATITUDE_REPLY
+    return None
 
 
 def is_silent_turn(messages: list) -> bool:
@@ -136,6 +196,8 @@ def chat_context_to_our_messages(chat_ctx) -> list:
         if item.role not in ("user", "assistant"):
             continue  # also skips LiveKit's own system/instructions message -- our graph has its own
         text = item.text_content
+        if text and item.role == "assistant":
+            text = strip_filler(text)
         if text:
             messages.append({"role": item.role, "content": text})
     return messages
@@ -173,6 +235,8 @@ class MedicalPrepAgent(Agent):
         self._graph = build_graph()
 
     async def llm_node(self, chat_ctx, tools, model_settings):
+        from livekit.agents import FlushSentinel
+
         started = time.perf_counter()
         stages_before = _stage_totals()
         print(f"[DIAGNOSTIC] llm_node WAS CALLED. chat_ctx has {len(chat_ctx.items)} items.", flush=True)
@@ -180,17 +244,29 @@ class MedicalPrepAgent(Agent):
         raw_messages = chat_context_to_our_messages(chat_ctx)
         if is_silent_turn(raw_messages):
             print(f"[DIAGNOSTIC] silent turn {raw_messages[-1]['content']!r}: graph not run, no reply", flush=True)
-            return ""
+            return
+        canned = canned_reply(raw_messages)
+        if canned:
+            print(f"[DIAGNOSTIC] canned reply for {raw_messages[-1]['content']!r}: graph not run", flush=True)
+            yield canned
+            return
         our_messages = trim_history(clean_history(raw_messages))
         print(f"[DIAGNOSTIC] Converted messages: {our_messages}", flush=True)
 
+        # The graph runs as its own task so a filler can be spoken while it works.
+        graph_task = asyncio.ensure_future(self._graph.ainvoke({
+            "messages": our_messages,
+            "domain": DOMAIN,
+            "tool_call_count": 0,
+            "post_check_retry_count": 0,
+        }))
         try:
-            result = await self._graph.ainvoke({
-                "messages": our_messages,
-                "domain": DOMAIN,
-                "tool_call_count": 0,
-                "post_check_retry_count": 0,
-            })
+            if FILLER_ENABLED:
+                done, _ = await asyncio.wait({graph_task}, timeout=FILLER_DELAY_SECONDS)
+                if not done:
+                    yield next_filler()
+                    yield FlushSentinel()  # speak it now; without this the tokenizer waits for 20+ characters
+            result = await graph_task
         except asyncio.CancelledError:
             print(
                 f"[DIAGNOSTIC] llm_node CANCELLED after {time.perf_counter() - started:.1f}s "
@@ -202,6 +278,9 @@ class MedicalPrepAgent(Agent):
             print(f"[DIAGNOSTIC] graph.ainvoke() RAISED after {time.perf_counter() - started:.1f}s:", flush=True)
             traceback.print_exc()
             raise
+        finally:
+            if not graph_task.done():
+                graph_task.cancel()
 
         final_message = result["messages"][-1]
         print(
@@ -210,7 +289,7 @@ class MedicalPrepAgent(Agent):
             flush=True,
         )
         print(f"[TIMING] {_format_stage_delta(stages_before, _stage_totals())}", flush=True)
-        return final_message["content"]
+        yield final_message["content"]
 
 
 def _warm_ollama():

@@ -175,7 +175,33 @@ def _log_stt(audio_path: str, segments: list, text: str) -> None:
             print(f"[STT] debug copy failed: {e}", flush=True)
 
 
+def _too_quiet(audio_path: str) -> bool:
+    """Skip Whisper for clips far quieter than real speech. On near-silence Whisper loops and
+    invents text (seen: 22 identical segments, ~3.4 s of CPU, compression ratio 7.7).
+    Measured on this setup: real speech rms 0.054-0.213, the phantom clip 0.0062.
+    STT_MIN_RMS=0 turns the gate off. If a quiet "Stop." ever stops working, look for
+    '[STT] skipped' lines in the log and lower this value."""
+    import os
+    min_rms = float(os.environ.get("STT_MIN_RMS", "0.015"))
+    if min_rms <= 0:
+        return False
+    try:
+        audio, _sr = sf.read(audio_path)
+        audio = np.asarray(audio, dtype="float32")
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        rms = float(np.sqrt(np.mean(audio ** 2))) if audio.size else 0.0
+    except Exception:
+        return False  # cannot measure -> never block
+    if rms < min_rms:
+        print(f"[STT] skipped: rms={rms:.4f} is below STT_MIN_RMS={min_rms}", flush=True)
+        return True
+    return False
+
+
 def transcribe(audio_path: str) -> str:
+    if _too_quiet(audio_path):
+        return ""
     model = _get_model()
     # language="en" forces English rather than relying on auto-detection --
     # real testing showed auto-detect misidentifying English speech as
