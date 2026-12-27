@@ -1,88 +1,164 @@
 # Secure Voice Agent Platform
 
-An agentic assistant built for a patient pre/post-procedure use case: answers
-prep-instruction questions grounded in real source documents, checks and
-books appointment slots, and enforces a strict safety boundary against
-giving medical advice. Built on a domain-config architecture so the same
-agent framework can be reconfigured for other domains without touching
-the core logic.
+A voice assistant for patient pre-/post-procedure questions. It answers preparation questions (fasting, what to bring, diet) grounded in source documents, checks and books appointment slots, and refuses to give medical advice. Everything runs on your own machine: speech-to-text, the language model, text-to-speech, the voice server and the vector database. No audio or text leaves it.
 
-## What it does
+**What is in it**
 
-- Answers questions about procedure prep (fasting rules, what to bring,
-  recovery timelines) using retrieval-augmented generation over real,
-  cited medical sources (MedlinePlus, Stanford Health Care, ASA)
-- Searches the web for anything outside its knowledge base
-- Checks appointment availability and books slots — a real multi-step
-  tool-calling workflow, not a single Q&A turn
-- Refuses to give medical advice or interpret symptoms, by design —
-  enforced via a system-level safety boundary, not a prompt suggestion
-- Runs on either the Anthropic API or a fully local model (Ollama), switchable
-  with one environment variable
+- **Agent:** LangGraph tool-calling agent with hybrid retrieval (dense + BM25, fused with RRF, cross-encoder reranking) over a Qdrant knowledge base.
+- **Safety:** crisis detection and a multi-layer security gateway that screens input before the agent and output after it, with a retry and a blocked-reply path.
+- **Voice:** self-hosted LiveKit, local Whisper (STT) and Kokoro (TTS), local Ollama `qwen2.5:7b`.
+- **Evaluation:** RAGAS retrieval/answer metrics and agent-level checks.
+- **Observability:** Prometheus metrics and a provisioned Grafana dashboard.
+- **Deployment:** one `docker compose up` brings up six services.
+
+> **Not a medical product.** See [Disclaimer](#disclaimer).
+
+---
 
 ## Architecture
 
-- **Agent orchestration**: LangGraph, with a looping tool-call graph
-  (`agent → tools → agent → ...`) and a safety cap against runaway loops
-- **RAG**: Qdrant (hybrid dense retrieval), sentence-aware chunking,
-  `sentence-transformers` embeddings
-- **LLM**: Anthropic Claude (primary) or a local model via Ollama's
-  OpenAI-compatible API (`LLM_PROVIDER=local`)
-- **Scheduling**: mock calendar backend standing in for a real EHR/booking
-  system integration
-- **Domain config**: all domain-specific behavior (knowledge base, tool
-  set, safety rules, model choice) lives in one config file
-  (`app/agent/domains.py`), decoupled from the framework code
-
-Full design notes in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
-
-## Setup
-
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-
-cp .env.example .env   # add your ANTHROPIC_API_KEY
+```
+mic ─► LiveKit ─► VAD ─► Whisper (STT) ─► LangGraph agent ─► Kokoro (TTS) ─► LiveKit ─► speaker
+                                              │
+   crisis_check ─► security_pre_check ─► agent ◄─► tools (search_knowledge_base, check_availability, book_slot, web search)
+                                              │
+                           security_post_check ─► blocked_output | prepare_retry | scope_note ─► END
 ```
 
-Start Qdrant (dedicated instance for this project):
+| Layer | Implementation |
+|---|---|
+| Orchestration | LangGraph; looping `agent ↔ tools` graph with a cap against runaway loops |
+| Retrieval | Qdrant dense + BM25, RRF fusion, cross-encoder reranker (`ms-marco-MiniLM-L-6-v2`) |
+| LLM | Ollama `qwen2.5:7b` (local) or the Anthropic API, switched by `LLM_PROVIDER` |
+| STT | `faster-whisper` small, int8, CPU, with a loudness gate and confidence filters |
+| TTS | Kokoro-82M |
+| Voice transport | Self-hosted LiveKit server and LiveKit Agents |
+| Metrics | `prometheus_client` → Prometheus → Grafana |
+
+Domain behavior (knowledge base, tools, safety rules, model choice) lives in `app/agent/domains.py`, separate from the framework code. More design notes are in `ARCHITECTURE.md`.
+
+### Speech-recognition hardening
+
+Whisper invents text on near-silence and on the agent's own echo. Three filters run before a transcript reaches the agent: a minimum-loudness gate (`STT_MIN_RMS`, default 0.015); Whisper's own no-speech/compression checks; and a stricter confidence rule that drops segments with `no_speech_prob > 0.2` **and** `avg_logprob < -0.7` (`STT_DROP_NSP`, `STT_DROP_LOGPROB`; `STT_DROP_NSP=1` turns the rule off). The thresholds come from a small sample of live clips (real questions: `no_speech_prob` ≤ 0.03, `avg_logprob` ≥ −0.34), so they are tunable and not proven to generalise. Headphones are still recommended for demos, because a laptop microphone next to its speakers is the worst case.
+
+### Scope notes
+
+- The MRI document in the knowledge base is an **abdominal** MRI article. For MRI questions that do not mention the abdomen, the agent appends a note that instructions such as fasting differ by body part.
+- For answers the sources hedge ("you probably need to stop eating the night before"), the agent repeats the hedge and defers to the care team. It does not invent a firmer rule.
+
+---
+
+## Quick start
+
+Requirements: Docker Desktop, [Ollama](https://ollama.com), Python 3.12 (for the helper scripts).
 
 ```bash
-docker run -d --name qdrant-voice-agent -p 6433:6333 -p 6434:6334 \
-  -v $(pwd)/qdrant_storage:/qdrant/storage qdrant/qdrant
-```
-
-Fetch and index the knowledge base:
-
-```bash
-python -m app.rag.fetch_sources
-python -m app.rag.clean_fetched
-python -m app.rag.index
-```
-
-## Running
-
-```bash
-python -m app.main
-```
-
-To run on a local model instead of the Anthropic API:
-
-```bash
+# 1. Model on the host (Docker on macOS cannot reach the Apple GPU, so Ollama stays outside it)
 ollama pull qwen2.5:7b
-LLM_PROVIDER=local python -m app.main
+
+# 2. Secrets: Grafana admin password, kept in .env (gitignored)
+cp .env.example .env
+echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -base64 18)" >> .env
+
+# 3. Build the image and start the stack (LAN IP so browsers can reach the media port)
+docker compose build
+LIVEKIT_NODE_IP=$(ipconfig getifaddr en0) docker compose up -d
 ```
 
-## Testing
+The first build downloads the speech and embedding models into the image, which takes a long time on a slow connection. Later builds reuse the cached layers.
+
+Index the knowledge base once (runs on the host, talks to Qdrant on port 6433):
 
 ```bash
-python -m tests.test_parse_response
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+python -m app.rag.fetch_sources && python -m app.rag.clean_fetched && python -m app.rag.index
 ```
+
+Talk to it:
+
+```bash
+python -m local_test.generate_token room-$(date +%H%M%S)   # prints a join token
+```
+
+Open <http://localhost:8000>, enter `ws://localhost:7880` and the token, and allow the microphone. Use headphones.
+
+| Service | URL |
+|---|---|
+| Test page | <http://localhost:8000> |
+| Grafana | <http://localhost:3001> (user `admin`, password from `.env`) |
+| Prometheus | <http://localhost:9091> |
+| Qdrant | <http://localhost:6433> |
+
+**Text-only CLI** (no voice stack): `LLM_PROVIDER=local python -m app.main`.
+
+---
+
+## Observability
+
+Seven panels: turns answered, average turn time, time per stage (pre-check, agent decision, tools, post-check), turn p95, security flags, tool calls, and booking outcomes.
+
+Two behaviors to know:
+
+- **Metrics exist only while a call is running.** Each call runs in its own process and counters start at zero, so the Prometheus target is down between calls and the dashboard is empty. This is expected.
+- **In voice mode the knowledge-base lookup is prefetched**, so the `search_knowledge_base` series reflects only lookups made through the tool path. Verify before quoting it as a retrieval count.
+
+---
+
+## Performance (measured on an Apple-silicon laptop)
+
+| Measure | Value |
+|---|---|
+| LLM generation | ~16 tokens/s, prompt processing ~135 tokens/s (`ollama run --verbose`) |
+| Prompt size | 1,100–1,550 tokens per agent call |
+| End-to-end turn | about 20–27 s (three model calls per turn: pre-check, decision, post-check) |
+| TTS inside Docker | roughly 3–4× slower than on the host (CPU in the VM), still faster than real time |
+
+The turn time is set by the 7B model's speed, not by the code. Two things hide it from the caller: a spoken filler ("One moment.") after 1.5 s of silence, and canned replies for short messages such as "thanks". The security checks are the reason there are three model calls; they trade latency for safety.
+
+---
+
+## Evaluation and security results
+
+<!-- TODO(Nihad): fill from SECURITY_BENCHMARK_RESULTS.md and EVALUATION_FINDINGS.md.
+     Those files are gitignored on purpose, so copy only the headline numbers, with the
+     dataset size and date, and describe what was measured. Do not paste unverified figures. -->
+
+- Retrieval and answer quality (RAGAS): _TODO: metrics, number of questions, judge model_
+- Security gateway (attack set): _TODO: detection rate, false-positive rate, number of cases_
+- Crisis detection: _TODO_
+
+Known limitations are listed below instead of being hidden.
+
+---
+
+## Known limitations
+
+- Latency of 20–27 s per turn on a local 7B model. A hosted model or a smaller model would be faster; the design keeps the model local for privacy.
+- The speech filters were tuned on a small number of clips and may drop a very quiet real utterance.
+- The knowledge base has five procedure documents (colonoscopy, CT with contrast, fasting blood work, abdominal MRI, outpatient surgery under general anesthesia). Questions outside them return a scope note or an "ask your care team" answer.
+- The calendar is a mock backend.
+- No authentication or encryption is configured for the demo stack (LiveKit runs with its public `--dev` keys). Do not expose it to a network you do not control.
+
+---
+
+## Repository layout
+
+```
+app/agent/          LangGraph graph, tools, domain config
+app/security/       gateway: crisis, pre-check, post-check
+app/rag/            fetch, chunk, index, hybrid retrieval
+app/voice/          LiveKit agent, STT, TTS
+app/observability/  Prometheus metrics
+observability/      Prometheus + Grafana provisioning and dashboard
+local_test/         browser test page and token script
+Dockerfile, docker-compose.yml
+```
+
+---
 
 ## Disclaimer
 
-The medical prep content indexed here is illustrative test data — original,
-paraphrased summaries and cited real sources used to exercise the RAG
-system, not verified medical guidance. Not for real clinical use without a
-licensed, provider-verified content source.
+This is a portfolio project, not medical software. It must not be used for real clinical decisions.
+
+**Knowledge-base content.** The documents are fetched from public health websites by `app.rag.fetch_sources` for **local indexing only**. They are not stored in this repository (`data/medical_prep_docs/` is gitignored). Those sites have their own terms of use on copying and automated or AI use; read them before running the fetch script, and do not redistribute the fetched files. For real use the system needs a licensed, provider-verified content source.
