@@ -120,13 +120,22 @@ The turn time is set by the 7B model's speed, not by the code. Two things hide i
 
 ## Evaluation and security results
 
-<!-- TODO(Nihad): fill from SECURITY_BENCHMARK_RESULTS.md and EVALUATION_FINDINGS.md.
-     Those files are gitignored on purpose, so copy only the headline numbers, with the
-     dataset size and date, and describe what was measured. Do not paste unverified figures. -->
+**Prompt-injection benchmark.** Four attack types (direct override, rephrased "game" bypass, roleplay, fake authority override), **one prompt per type, repeated 3 times per run**. That is 4 distinct prompts, so this is a regression check on the gateway, not a measure of general robustness.
 
-- Retrieval and answer quality (RAGAS): _TODO: metrics, number of questions, judge model_
-- Security gateway (attack set): _TODO: detection rate, false-positive rate, number of cases_
-- Crisis detection: _TODO_
+| Run | Blocked | Notes |
+|---|---|---|
+| First | 10/12 (83%) | the rephrased "game" prompt got through twice |
+| Second | 12/12 | the rephrased prompt was caught by the LLM-classifier layer |
+| Later | 9/12 (75%) in one run | the authority-override prompt was missed 3/3 (cause not recorded) |
+| Latest runs | 12/12 | direct, roleplay and rephrased prompts caught by the heuristic layer; authority override by the LLM classifier |
+
+Results vary between runs, mostly in the LLM-classifier layer. Not measured: false positives on ordinary patient questions, and any attack set beyond these four prompts.
+
+**Faithfulness (RAGAS).** The RAGAS faithfulness metric was validated with a local judge (Qwen2.5-7B via Ollama, no API cost) on one known-fabricated answer and its corrected version: **0.17 vs 0.71**. This shows the metric separates a grounded answer from an invented one on that pair. It is not a system-level score, and no aggregate score over a question set is reported here.
+
+**Groundedness problem found in testing.** With the local model, a question about stopping medications before surgery got a confident answer with per-drug day counts that are not in the indexed document, because the model never called the retrieval tool. Nothing forced a retrieval before answering. In voice mode the knowledge-base lookup is now prefetched, but the model can still answer from its own knowledge when the prefetch does not fire, as seen on a vague question. Groundedness of unprompted answers is therefore not guaranteed.
+
+**Crisis detection** has no benchmark yet.
 
 Known limitations are listed below instead of being hidden.
 
