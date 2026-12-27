@@ -34,28 +34,6 @@ jobs:
       - name: Run agent tests
         run: python -m pytest tests/agent -v
 
-  deploy-page:
-    # The "CD" part: publish docs/ to GitHub Pages, but only after both test jobs passed,
-    # and only for pushes to main (not for pull requests).
-    needs: [unit-tests, agent-tests]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs
-      - id: deployment
-        uses: actions/deploy-pages@v4
-
   demo-tests:
     runs-on: ubuntu-latest
     steps:
