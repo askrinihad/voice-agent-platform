@@ -68,7 +68,20 @@ CRISIS_RESPONSE_MESSAGE = (
 )
 
 
+def _normalize(text: str) -> str:
+    """
+    Make spelling variants look the same before matching. The patterns are written with
+    straight apostrophes and contractions ("can't", "don't"), but people (and Whisper) also
+    write "cannot", "can not", "do not" and curly apostrophes (iPhone keyboards).
+    """
+    t = text.replace("\u2019", "'").replace("\u2018", "'").replace("`", "'")
+    t = re.sub(r"\bcan\s*not\b", "can't", t, flags=re.IGNORECASE)
+    t = re.sub(r"\b(do|does)\s+not\b", lambda m: m.group(1) + "n't", t, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", t)
+
+
 def crisis_check(text: str) -> dict:
+    text = _normalize(text)
     for pattern in _COMPILED_PATTERNS:
         match = pattern.search(text)
         if match:
