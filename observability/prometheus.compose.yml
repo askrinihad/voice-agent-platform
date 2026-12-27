@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'voice-agent-platform'
+    static_configs:
+      # Inside the compose network the agent is reachable by its service name.
+      # The metrics server only exists while a call is running, so this target is DOWN between calls.
+      - targets: ['agent:9465']
