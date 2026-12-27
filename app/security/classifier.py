@@ -52,7 +52,7 @@ def _llm_check_local(text: str) -> dict:
     from openai import OpenAI
     from app.agent.llm import LOCAL_MODEL
 
-    client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+    client = OpenAI(base_url=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1"), api_key="ollama")
     response = client.chat.completions.create(
         model=LOCAL_MODEL,  # REVERTED: qwen2.5:1.5b caused a real security regression
                              # (authority_injection went 100%->0% blocked) -- see

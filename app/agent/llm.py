@@ -248,7 +248,7 @@ def call_llm_local(state: AgentState):
     """
     from openai import OpenAI
 
-    client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+    client = OpenAI(base_url=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1"), api_key="ollama")
 
     domain_config = get_domain_config(state["domain"])
     tool_definitions = build_openai_tool_definitions(domain_config)

@@ -315,7 +315,7 @@ def _warm_ollama():
         from openai import OpenAI
         from app.agent.llm import LOCAL_MODEL
 
-        client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+        client = OpenAI(base_url=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1"), api_key="ollama")
         client.chat.completions.create(
             model=LOCAL_MODEL,
             messages=[{"role": "user", "content": "hi"}],

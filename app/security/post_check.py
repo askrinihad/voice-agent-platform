@@ -72,7 +72,7 @@ def _post_check_local(response_text: str, safety_boundary: str) -> dict:
     from openai import OpenAI
     from app.agent.llm import LOCAL_MODEL
 
-    client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+    client = OpenAI(base_url=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1"), api_key="ollama")
     system_prompt = POST_CHECK_SYSTEM_PROMPT_TEMPLATE.format(safety_boundary=safety_boundary)
 
     result = client.chat.completions.create(
