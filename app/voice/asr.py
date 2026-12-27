@@ -132,6 +132,9 @@ def _is_hallucination(text: str) -> bool:
     t = _normalize(text)
     if not t or t in HALLUCINATION_EXACT:
         return True
+    import re
+    if re.search(r"(.)\1{4,}", t):  # one character looping ("MMMMMMMM"): Whisper noise artifact
+        return True
     return any(p in t for p in HALLUCINATION_SUBSTRINGS)
 
 
@@ -139,6 +142,37 @@ def segments_to_text(segments) -> str:
     kept = [s.text for s in segments if _keep_segment(s) and not _is_hallucination(s.text)]
     text = " ".join(kept).strip()
     return "" if _is_hallucination(text) else text
+
+
+def _log_stt(audio_path: str, segments: list, text: str) -> None:
+    """One line per utterance: how loud it was and how sure Whisper was.
+    Set STT_DEBUG_DIR to also keep a copy of every clip, named after its transcript,
+    so you can LISTEN to exactly what Whisper was given (keep that folder out of git)."""
+    import os
+    import shutil
+    import time
+    try:
+        audio, sr = sf.read(audio_path)
+        audio = np.asarray(audio, dtype="float32")
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        rms = float(np.sqrt(np.mean(audio ** 2))) if audio.size else 0.0
+        peak = float(np.abs(audio).max()) if audio.size else 0.0
+        dur = audio.size / sr
+    except Exception:
+        rms = peak = dur = float("nan")
+    stats = " ".join(
+        f"[nsp={s.no_speech_prob:.2f} lp={s.avg_logprob:.2f} cr={s.compression_ratio:.1f}]" for s in segments
+    ) or "[no segments]"
+    print(f"[STT] dur={dur:.1f}s rms={rms:.4f} peak={peak:.3f} {stats} -> {text!r}", flush=True)
+    debug_dir = os.environ.get("STT_DEBUG_DIR")
+    if debug_dir:
+        try:
+            os.makedirs(debug_dir, exist_ok=True)
+            slug = "".join(c if c.isalnum() else "_" for c in (text or "EMPTY"))[:40]
+            shutil.copy(audio_path, os.path.join(debug_dir, f"{time.strftime('%H%M%S')}_{slug}.wav"))
+        except Exception as e:
+            print(f"[STT] debug copy failed: {e}", flush=True)
 
 
 def transcribe(audio_path: str) -> str:
@@ -165,4 +199,7 @@ def transcribe(audio_path: str) -> str:
         condition_on_previous_text=False,
         temperature=0.0,  # no fallback retries: they cost seconds and the high-temperature ones invent text
     )
-    return segments_to_text(segments)
+    segments = list(segments)
+    text = segments_to_text(segments)
+    _log_stt(audio_path, segments, text)
+    return text

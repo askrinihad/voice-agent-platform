@@ -41,6 +41,38 @@ ALLOW_INTERRUPTIONS = os.environ.get("ALLOW_INTERRUPTIONS", "1") == "1"
 
 MAX_HISTORY_MESSAGES = 8
 
+import re
+
+# Turns that deserve NO reply: stop/wait words (the interruption already silenced the
+# agent, so answering them just burns ~20s of compute and can speak after the user
+# moved on) and pure backchannels. Deliberately NOT included: yes / no / okay -- those
+# are real answers (booking confirmations).
+_SILENT_TURN_RE = re.compile(
+    r"^\W*(?:stop|wait|hold on|pause|one (?:second|moment)|just (?:a )?(?:second|moment|minute)"
+    r"|mm+[\s-]*hm+|uh[\s-]*huh|mhm+|hm+|uh|um|ah|oh)\W*$",
+    re.IGNORECASE,
+)
+
+
+def is_silent_turn(messages: list) -> bool:
+    """True when the newest message is a user turn that needs no reply."""
+    return bool(messages) and messages[-1]["role"] == "user" and bool(_SILENT_TURN_RE.match(messages[-1]["content"]))
+
+
+def clean_history(messages: list) -> list:
+    """Drop silent turns, then merge runs of consecutive user messages into one.
+    Real testing: a burst of short fragments ("Hello." / "Logo is good." / ...) filled the
+    8-message window and pushed the actual booking conversation out, so the agent
+    forgot the procedure and asked for it again. A run of user messages counts as one."""
+    kept = [m for m in messages if not (m["role"] == "user" and _SILENT_TURN_RE.match(m["content"]))]
+    merged = []
+    for m in kept:
+        if merged and m["role"] == "user" and merged[-1]["role"] == "user":
+            merged[-1] = {"role": "user", "content": merged[-1]["content"] + " " + m["content"]}
+        else:
+            merged.append(dict(m))
+    return merged
+
 
 def trim_history(messages: list, limit: int = MAX_HISTORY_MESSAGES) -> list:
     """
@@ -145,7 +177,11 @@ class MedicalPrepAgent(Agent):
         stages_before = _stage_totals()
         print(f"[DIAGNOSTIC] llm_node WAS CALLED. chat_ctx has {len(chat_ctx.items)} items.", flush=True)
 
-        our_messages = trim_history(chat_context_to_our_messages(chat_ctx))
+        raw_messages = chat_context_to_our_messages(chat_ctx)
+        if is_silent_turn(raw_messages):
+            print(f"[DIAGNOSTIC] silent turn {raw_messages[-1]['content']!r}: graph not run, no reply", flush=True)
+            return ""
+        our_messages = trim_history(clean_history(raw_messages))
         print(f"[DIAGNOSTIC] Converted messages: {our_messages}", flush=True)
 
         try:
@@ -245,8 +281,18 @@ async def entrypoint(ctx: JobContext):
     ctx.proc.userdata["ollama_warmup"] = asyncio.create_task(asyncio.to_thread(_warm_ollama))
 
     session = AgentSession(
-        preemptive_generation=False,   # one pipeline run per confirmed turn, not up to 3 speculative ones
-        allow_interruptions=ALLOW_INTERRUPTIONS,
+        # One dict replaces the deprecated keyword arguments: LiveKit ignores them once
+        # turn_handling is given, and removes them in v2.0.
+        turn_handling={
+            # Library default for max_delay is 2.5s. Transcripts arrive ~2s after
+            # the user stops (VAD + Whisper), so 2.0 saves ~0.5s without cutting people off.
+            "endpointing": {"min_delay": 0.3, "max_delay": 2.0},
+            "interruption": {
+                "enabled": ALLOW_INTERRUPTIONS,
+                "mode": "vad",   # skip LiveKit's cloud adaptive detector (401s on every job when self-hosted)
+            },
+            "preemptive_generation": {"enabled": False},   # one pipeline run per confirmed turn, not up to 3 speculative ones
+        },
         llm=PlaceholderLLM(),    # required, or LiveKit never calls llm_node (see PlaceholderLLM)
         stt=WhisperSTT(),        # our own faster-whisper wrapper (app/voice/asr.py)
         tts=KokoroTTS(),         # our own Kokoro wrapper (app/voice/tts.py)
