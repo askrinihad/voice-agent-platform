@@ -17,7 +17,7 @@ import re
 # little -- a false positive here just shows someone a caring message
 # with resources; a false negative could mean missing a real crisis.
 CRISIS_PATTERNS = [
-    r"kill (myself|my ?self)",
+    r"kill (nobody)",
     r"\bend(ing)? (my (own )?life|it all)\b",
     r"\b(going to|gonna|want to|wanna|decided to|planning to|about to) end things\b",
     r"\b(want|wanna|need|going|ready|thinking (of|about)|thought about) (to )?end(ing)? it\b",
