@@ -430,6 +430,39 @@ def _with_prefetched_context(state):
     return {**state, "messages": messages + injected}
 
 
+CLARIFY_PROCEDURE_TEXT = "Which procedure is this for: a colonoscopy, an MRI, a CT scan, blood work, or surgery?"
+
+# Words that make a message look like a preparation question. Used only when no procedure
+# has been named anywhere in the conversation.
+PREP_INTENT_RE = r"\b(before|prepar\w*|prep|eat\w*|drink\w*|fast\w*|food|diet|bring|wear|scan|test|exam\w*)\b"
+
+
+def needs_procedure_clarification(state) -> bool:
+    """
+    True when the user asks a preparation question but no procedure has been named in the
+    conversation. The model would otherwise answer from its own knowledge (nothing to search
+    for), which is how ungrounded medical specifics get in. Asked at most once per conversation.
+    """
+    import re
+    if state.get("tool_call_count", 0) != 0:
+        return False
+    messages = state.get("messages") or []
+    if not messages or messages[-1].get("role") != "user":
+        return False
+    users = [str(m.get("content") or "") for m in messages if m.get("role") == "user"]
+    if any(re.search(PREFETCH_PROCEDURE_RE, t, re.I) for t in users):
+        return False  # a procedure is already named: the normal prefetch handles it
+    if any(re.search(BOOKING_INTENT_RE, t, re.I) for t in users[-3:]):
+        return False  # booking conversation
+    if not re.search(PREP_INTENT_RE, users[-1], re.I):
+        return False
+    already_asked = any(
+        m.get("role") == "assistant" and CLARIFY_PROCEDURE_TEXT in str(m.get("content") or "")
+        for m in messages
+    )
+    return not already_asked
+
+
 def decide(state: AgentState) -> Message:
     """
     Glue: call whichever provider is active, then parse whatever it
@@ -439,6 +472,10 @@ def decide(state: AgentState) -> Message:
     local iteration" and "verify with the real thing" without touching
     domains.py.
     """
+    if needs_procedure_clarification(state):
+        print("[DIAGNOSTIC] procedure clarification asked (no model call)", flush=True)
+        return {"role": "assistant", "content": CLARIFY_PROCEDURE_TEXT, "tool_call": None}
+
     provider = os.environ.get("LLM_PROVIDER", "anthropic")
 
     if provider == "local":
