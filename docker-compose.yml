@@ -1,0 +1,77 @@
+# Whole platform in containers EXCEPT the language model: Ollama keeps running on the Mac so it can
+# use the Apple GPU (containers on macOS cannot). The agent reaches it at host.docker.internal.
+#
+# Start:  LIVEKIT_NODE_IP=$(ipconfig getifaddr en0) docker compose up -d
+# Stop:   docker compose down
+name: voice-agent
+
+services:
+  livekit:
+    image: livekit/livekit-server
+    # --dev = built-in dev keys (devkey / secret). --node-ip is the address LiveKit advertises for
+    # media: it must be reachable from BOTH your browser and the agent container, so it is the Mac's
+    # LAN IP (127.0.0.1 only works for the browser).
+    command: --dev --bind 0.0.0.0 --node-ip=${LIVEKIT_NODE_IP:-127.0.0.1}
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+
+  qdrant:
+    image: qdrant/qdrant
+    ports:
+      - "6433:6333"          # host port 6433 stays what the indexing scripts already use
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
+
+  agent:
+    build: .
+    image: voice-agent:dev
+    depends_on:
+      - livekit
+      - qdrant
+    mem_limit: 4g
+    environment:
+      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_API_KEY: devkey       # the public dev keys of the --dev server, not your secrets
+      LIVEKIT_API_SECRET: secret
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      LLM_PROVIDER: local
+      VOICE_MODE: "1"
+    volumes:
+      - ./data:/app/data:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  prometheus:
+    image: prom/prometheus
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./observability/prometheus.compose.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?add GRAFANA_ADMIN_PASSWORD to .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
+  web:
+    image: nginx:alpine
+    ports:
+      - "8000:80"
+    volumes:
+      - ./local_test:/usr/share/nginx/html:ro
+
+volumes:
+  grafana-data:

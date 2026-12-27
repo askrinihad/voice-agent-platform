@@ -1,0 +1,10 @@
+.git
+.env
+venv/
+venv-ragas/
+qdrant_storage/
+stt_debug/
+agent.log
+*.wav
+**/__pycache__
+*.pyc

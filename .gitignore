@@ -30,3 +30,4 @@ agent.log
 patch_voice_v2.py
 patch_warmup.py
 app/patch_voice.py
+docker-build.log
