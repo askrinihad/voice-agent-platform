@@ -1,0 +1,12 @@
+# Only what the tests import. The full requirements.txt also pulls torch, Whisper, Kokoro,
+# Qdrant and sentence-transformers (several GB); none of the tests touch them.
+pytest
+langgraph>=0.2,<0.3
+langchain-core>=0.3,<0.4
+python-dotenv>=1.0,<2.0
+openai>=2,<3
+prometheus_client>=0.20
+soundfile>=0.12
+sounddevice>=0.4
+livekit-agents>=1.8
+livekit-plugins-silero>=1.0
